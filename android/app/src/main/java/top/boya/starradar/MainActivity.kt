@@ -33,6 +33,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Refresh
@@ -85,6 +87,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import top.boya.starradar.data.AppPrefs
+import top.boya.starradar.data.FavoritesStore
 import top.boya.starradar.data.LocalCache
 import top.boya.starradar.data.OtaInstallResult
 import top.boya.starradar.data.OtaReleaseInfo
@@ -127,6 +130,7 @@ fun StarRadarMainScreen() {
     val context = LocalContext.current
     val prefs = remember { AppPrefs(context) }
     val localCache = remember { LocalCache(context) }
+    val favStore = remember { FavoritesStore(context) }
     val api = remember { RadarApiClient() }
     val otaManager = remember { OtaUpdateManager(context) }
     val scope = rememberCoroutineScope()
@@ -134,6 +138,8 @@ fun StarRadarMainScreen() {
 
     val initialCached = remember { localCache.loadDaily() }
     var currentTab by remember { mutableIntStateOf(0) }
+    var favorites by remember { mutableStateOf(favStore.loadAll()) }
+    val favoriteNames = remember(favorites) { favorites.map { it.fullName.lowercase() }.toSet() }
     var repos by remember { mutableStateOf(initialCached?.repos ?: emptyList()) }
     var languages by remember {
         mutableStateOf(
@@ -334,11 +340,21 @@ fun StarRadarMainScreen() {
         )
     }
 
+    fun toggleFavorite(repo: RepoItem) {
+        val (updated, added) = favStore.toggle(favorites, repo)
+        favorites = updated
+        scope.launch {
+            snackbar.showSnackbar(if (added) "已收藏 ${repo.fullName}" else "已取消收藏")
+        }
+    }
+
     val browsing = activeBrowserRepo
     if (browsing != null) {
         InAppBrowserScreen(
             repo = browsing,
             initialUseChinese = translateToZh,
+            isBookmarked = browsing.fullName.lowercase() in favoriteNames,
+            onToggleBookmark = { toggleFavorite(browsing) },
             api = api,
             onClose = { activeBrowserRepo = null }
         )
@@ -352,7 +368,11 @@ fun StarRadarMainScreen() {
                 title = {
                     Column {
                         Text(
-                            text = if (currentTab == 0) "Star 飙升榜" else "设置",
+                            text = when (currentTab) {
+                                0 -> "Star 飙升榜"
+                                1 -> "我的收藏"
+                                else -> "设置"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -368,11 +388,20 @@ fun StarRadarMainScreen() {
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        } else if (currentTab == 1) {
+                            Text(
+                                text = "已收藏 ${favorites.size} 个项目",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 },
                 actions = {
-                    if (currentTab == 0) {
+                    if (currentTab == 0 || currentTab == 1) {
                         Surface(
                             onClick = {
                                 translateToZh = !translateToZh
@@ -405,11 +434,13 @@ fun StarRadarMainScreen() {
                                 )
                             }
                         }
-                        IconButton(onClick = { showShareDialog = true }) {
-                            Icon(Icons.Default.Share, contentDescription = "分享推广")
-                        }
-                        IconButton(onClick = { loadDaily(selectedLang, forceShowSpinner = true) }) {
-                            Icon(Icons.Default.Refresh, contentDescription = "刷新")
+                        if (currentTab == 0) {
+                            IconButton(onClick = { showShareDialog = true }) {
+                                Icon(Icons.Default.Share, contentDescription = "分享推广")
+                            }
+                            IconButton(onClick = { loadDaily(selectedLang, forceShowSpinner = true) }) {
+                                Icon(Icons.Default.Refresh, contentDescription = "刷新")
+                            }
                         }
                     }
                 }
@@ -426,19 +457,26 @@ fun StarRadarMainScreen() {
                 NavigationBarItem(
                     selected = currentTab == 1,
                     onClick = { currentTab = 1 },
+                    icon = { Icon(Icons.Default.Bookmark, contentDescription = null) },
+                    label = { Text("收藏", maxLines = 1, softWrap = false) }
+                )
+                NavigationBarItem(
+                    selected = currentTab == 2,
+                    onClick = { currentTab = 2 },
                     icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                     label = { Text("设置", maxLines = 1, softWrap = false) }
                 )
             }
         }
     ) { padding ->
-        if (currentTab == 0) {
-            LeaderboardView(
+        when (currentTab) {
+            0 -> LeaderboardView(
                 modifier = Modifier.padding(padding),
                 repos = repos,
                 languages = languages,
                 selectedLang = selectedLang,
                 useChinese = translateToZh,
+                favoriteNames = favoriteNames,
                 loading = loading,
                 errorMsg = errorMsg,
                 onSelectLang = { lang ->
@@ -446,10 +484,17 @@ fun StarRadarMainScreen() {
                     loadDaily(lang)
                 },
                 onRetry = { loadDaily(selectedLang, forceShowSpinner = true) },
+                onToggleFavorite = { repo -> toggleFavorite(repo) },
                 onOpenRepo = { repo -> activeBrowserRepo = repo }
             )
-        } else {
-            SettingsView(
+            1 -> FavoritesView(
+                modifier = Modifier.padding(padding),
+                favorites = favorites,
+                useChinese = translateToZh,
+                onToggleFavorite = { repo -> toggleFavorite(repo) },
+                onOpenRepo = { repo -> activeBrowserRepo = repo }
+            )
+            else -> SettingsView(
                 modifier = Modifier.padding(padding),
                 prefs = prefs,
                 api = api,
@@ -472,10 +517,12 @@ private fun LeaderboardView(
     languages: List<String>,
     selectedLang: String,
     useChinese: Boolean,
+    favoriteNames: Set<String>,
     loading: Boolean,
     errorMsg: String?,
     onSelectLang: (String) -> Unit,
     onRetry: () -> Unit,
+    onToggleFavorite: (RepoItem) -> Unit,
     onOpenRepo: (RepoItem) -> Unit
 ) {
     Column(modifier = modifier.fillMaxSize()) {
@@ -532,6 +579,8 @@ private fun LeaderboardView(
                         RepoCard(
                             repo = repo,
                             useChinese = useChinese,
+                            isBookmarked = repo.fullName.lowercase() in favoriteNames,
+                            onToggleBookmark = { onToggleFavorite(repo) },
                             onClick = { onOpenRepo(repo) }
                         )
                     }
@@ -542,7 +591,67 @@ private fun LeaderboardView(
 }
 
 @Composable
-private fun RepoCard(repo: RepoItem, useChinese: Boolean, onClick: () -> Unit) {
+private fun FavoritesView(
+    modifier: Modifier,
+    favorites: List<RepoItem>,
+    useChinese: Boolean,
+    onToggleFavorite: (RepoItem) -> Unit,
+    onOpenRepo: (RepoItem) -> Unit
+) {
+    if (favorites.isEmpty()) {
+        Box(
+            modifier = modifier.fillMaxSize().padding(32.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(
+                    imageVector = Icons.Default.BookmarkBorder,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(44.dp)
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "还没有收藏项目",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "点击榜单卡片右下角或详情页顶栏的书签图标即可收藏",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        return
+    }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        items(favorites, key = { it.fullName }) { repo ->
+            RepoCard(
+                repo = repo,
+                useChinese = useChinese,
+                isBookmarked = true,
+                onToggleBookmark = { onToggleFavorite(repo) },
+                onClick = { onOpenRepo(repo) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun RepoCard(
+    repo: RepoItem,
+    useChinese: Boolean,
+    isBookmarked: Boolean,
+    onToggleBookmark: () -> Unit,
+    onClick: () -> Unit
+) {
     val badgeColor = when (repo.rank) {
         1 -> Color(0xFFF59E0B)
         2 -> Color(0xFF94A3B8)
@@ -652,6 +761,32 @@ private fun RepoCard(repo: RepoItem, useChinese: Boolean, onClick: () -> Unit) {
                     maxLines = 1,
                     softWrap = false
                 )
+                Spacer(Modifier.weight(1f))
+                Surface(
+                    onClick = onToggleBookmark,
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isBookmarked) Color(0xFF422006) else Color.Transparent
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            contentDescription = if (isBookmarked) "已收藏" else "收藏",
+                            tint = if (isBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = if (isBookmarked) "已藏" else "收藏",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
             }
         }
     }

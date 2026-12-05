@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Refresh
@@ -67,6 +69,8 @@ import top.boya.starradar.data.RepoReadme
 fun InAppBrowserScreen(
     repo: RepoItem,
     initialUseChinese: Boolean,
+    isBookmarked: Boolean,
+    onToggleBookmark: () -> Unit,
     api: RadarApiClient,
     onClose: () -> Unit
 ) {
@@ -271,6 +275,14 @@ fun InAppBrowserScreen(
                                 color = if (activeZh) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                             )
                         }
+                    }
+
+                    IconButton(onClick = onToggleBookmark) {
+                        Icon(
+                            imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            contentDescription = if (isBookmarked) "取消收藏" else "收藏项目",
+                            tint = if (isBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
                     }
 
                     IconButton(onClick = {
