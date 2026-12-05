@@ -11,6 +11,7 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -42,12 +43,12 @@ import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -62,6 +63,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -80,6 +82,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import top.boya.starradar.data.AppPrefs
 import top.boya.starradar.data.LocalCache
@@ -149,17 +152,13 @@ fun StarRadarMainScreen() {
     var translateToZh by remember { mutableStateOf(prefs.translateToZh) }
     var activeBrowserRepo by remember { mutableStateOf<RepoItem?>(null) }
 
-    // Startup auto-update popup state
     var startupUpdateRelease by remember { mutableStateOf<OtaReleaseInfo?>(null) }
     var startupOtaDownloading by remember { mutableStateOf(false) }
     var startupOtaProgress by remember { mutableFloatStateOf(0f) }
     var startupOtaStatus by remember { mutableStateOf("") }
     var showShareDialog by remember { mutableStateOf(false) }
 
-    val promoUrl = remember { EndpointVault.promoDownloadUrl }
-    val promoText = remember(promoUrl) {
-        buildPromoShareText(promoUrl)
-    }
+    val promoText = remember { buildPromoShareText(EndpointVault.promoDownloadUrl) }
 
     fun loadDaily(lang: String = selectedLang, forceShowSpinner: Boolean = false) {
         scope.launch {
@@ -198,7 +197,6 @@ fun StarRadarMainScreen() {
 
     LaunchedEffect(Unit) {
         loadDaily("全部")
-        // Silently check for newer version on startup and proactively prompt user
         otaManager.checkLatestRelease().onSuccess { check ->
             if (check.hasUpdate) {
                 startupUpdateRelease = check.release
@@ -216,14 +214,17 @@ fun StarRadarMainScreen() {
             title = {
                 Text(
                     text = "发现新版本 v${pendingUpdate.versionName}",
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = pendingUpdate.releaseNotes.ifBlank { "包含性能优化与体验改进，建议立即更新。" },
-                        style = MaterialTheme.typography.bodyMedium
+                        style = MaterialTheme.typography.bodyMedium,
+                        lineHeight = 20.sp
                     )
                     if (startupOtaStatus.isNotBlank()) {
                         Text(
@@ -266,13 +267,17 @@ fun StarRadarMainScreen() {
                         }
                     }
                 ) {
-                    Text(if (startupOtaDownloading) "下载中..." else "立即更新")
+                    Text(
+                        text = if (startupOtaDownloading) "下载中..." else "立即更新",
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             },
             dismissButton = {
                 if (!startupOtaDownloading) {
                     TextButton(onClick = { startupUpdateRelease = null }) {
-                        Text("稍后再说")
+                        Text("稍后再说", maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -282,37 +287,39 @@ fun StarRadarMainScreen() {
     if (showShareDialog) {
         AlertDialog(
             onDismissRequest = { showShareDialog = false },
-            title = { Text("推荐给好友", fontWeight = FontWeight.Bold) },
+            title = { Text("推荐给好友", fontWeight = FontWeight.Bold, maxLines = 1) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Surface(
-                        color = Color(0xFF0F172A),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = promoText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(12.dp)
-                        )
-                    }
+                Surface(
+                    color = Color(0xFF0F172A),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = promoText,
+                        style = MaterialTheme.typography.bodySmall,
+                        lineHeight = 19.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp)
+                    )
                 }
             },
             confirmButton = {
                 Button(
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     onClick = {
                         shareTextToOtherApps(context, promoText)
                         showShareDialog = false
                     }
                 ) {
                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("分享到其他 App")
+                    Spacer(Modifier.width(5.dp))
+                    Text("立即分享", maxLines = 1, softWrap = false)
                 }
             },
             dismissButton = {
                 OutlinedButton(
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     onClick = {
                         copyTextToClipboard(context, promoText)
                         showShareDialog = false
@@ -320,14 +327,13 @@ fun StarRadarMainScreen() {
                     }
                 ) {
                     Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("一键复制")
+                    Spacer(Modifier.width(5.dp))
+                    Text("复制文案", maxLines = 1, softWrap = false)
                 }
             }
         )
     }
 
-    // Full-screen in-app cloud-cached reader & WebView browser
     val browsing = activeBrowserRepo
     if (browsing != null) {
         InAppBrowserScreen(
@@ -346,39 +352,63 @@ fun StarRadarMainScreen() {
                 title = {
                     Column {
                         Text(
-                            text = if (currentTab == 0) "GitHub 今日飙升榜" else "推送与安全设置",
-                            fontWeight = FontWeight.Bold
+                            text = if (currentTab == 0) "Star 飙升榜" else "设置",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                         if (currentTab == 0 && snapshotDate != null) {
                             Text(
-                                text = "快照：$snapshotDate · 共 ${repos.size} 项",
+                                text = "$snapshotDate · 共 ${repos.size} 项",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 },
                 actions = {
                     if (currentTab == 0) {
-                        FilterChip(
-                            selected = translateToZh,
+                        Surface(
                             onClick = {
                                 translateToZh = !translateToZh
                                 prefs.translateToZh = translateToZh
                             },
-                            label = { Text(if (translateToZh) "中文" else "原文") },
-                            leadingIcon = {
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (translateToZh) Color(0xFF422006) else Color(0xFF1E293B),
+                            border = BorderStroke(
+                                1.dp,
+                                if (translateToZh) MaterialTheme.colorScheme.primary else Color(0xFF334155)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Icon(
                                     Icons.Default.Translate,
                                     contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(14.dp),
+                                    tint = if (translateToZh) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = if (translateToZh) "中文" else "原文",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (translateToZh) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                 )
                             }
-                        )
+                        }
                         IconButton(onClick = { showShareDialog = true }) {
                             Icon(Icons.Default.Share, contentDescription = "分享推广")
                         }
-                        IconButton(onClick = { loadDaily(selectedLang) }) {
+                        IconButton(onClick = { loadDaily(selectedLang, forceShowSpinner = true) }) {
                             Icon(Icons.Default.Refresh, contentDescription = "刷新")
                         }
                     }
@@ -391,13 +421,13 @@ fun StarRadarMainScreen() {
                     selected = currentTab == 0,
                     onClick = { currentTab = 0 },
                     icon = { Icon(Icons.Default.Star, contentDescription = null) },
-                    label = { Text("飙升榜") }
+                    label = { Text("飙升榜", maxLines = 1, softWrap = false) }
                 )
                 NavigationBarItem(
                     selected = currentTab == 1,
                     onClick = { currentTab = 1 },
                     icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                    label = { Text("设置") }
+                    label = { Text("设置", maxLines = 1, softWrap = false) }
                 )
             }
         }
@@ -415,7 +445,7 @@ fun StarRadarMainScreen() {
                     selectedLang = lang
                     loadDaily(lang)
                 },
-                onRetry = { loadDaily(selectedLang) },
+                onRetry = { loadDaily(selectedLang, forceShowSpinner = true) },
                 onOpenRepo = { repo -> activeBrowserRepo = repo }
             )
         } else {
@@ -454,14 +484,20 @@ private fun LeaderboardView(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 languages.forEach { lang ->
                     FilterChip(
                         selected = lang == selectedLang,
                         onClick = { onSelectLang(lang) },
-                        label = { Text(lang) }
+                        label = {
+                            Text(
+                                text = lang,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     )
                 }
             }
@@ -478,7 +514,7 @@ private fun LeaderboardView(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(errorMsg, color = MaterialTheme.colorScheme.error)
                         Spacer(Modifier.height(12.dp))
-                        Button(onClick = onRetry) { Text("重试") }
+                        Button(onClick = onRetry) { Text("重试", maxLines = 1) }
                     }
                 }
             }
@@ -489,7 +525,7 @@ private fun LeaderboardView(
             }
             else -> {
                 LazyColumn(
-                    contentPadding = PaddingValues(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(repos, key = { it.fullName }) { repo ->
@@ -513,11 +549,14 @@ private fun RepoCard(repo: RepoItem, useChinese: Boolean, onClick: () -> Unit) {
         3 -> Color(0xFFD97706)
         else -> Color(0xFF334155)
     }
+    val badgeTextColor = if (repo.rank <= 3) Color.Black else Color(0xFFE2E8F0)
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, Color(0xFF1E293B)),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -531,32 +570,37 @@ private fun RepoCard(repo: RepoItem, useChinese: Boolean, onClick: () -> Unit) {
                 ) {
                     Text(
                         text = "#${repo.rank}",
-                        color = Color.Black,
+                        color = badgeTextColor,
                         fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        maxLines = 1,
+                        softWrap = false,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                     )
                 }
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = repo.fullName,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(Modifier.width(8.dp))
                 Box(
                     modifier = Modifier
-                        .background(Color(0xFF1E3A2F), RoundedCornerShape(999.dp))
+                        .background(Color(0xFF064E3B), RoundedCornerShape(999.dp))
                         .padding(horizontal = 9.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = "+${repo.starsToday} ★",
+                        text = "+${formatCompactCount(repo.starsToday)} ★",
                         color = Color(0xFF34D399),
                         fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.labelMedium
+                        maxLines = 1,
+                        softWrap = false,
+                        style = MaterialTheme.typography.labelSmall
                     )
                 }
             }
@@ -566,7 +610,8 @@ private fun RepoCard(repo: RepoItem, useChinese: Boolean, onClick: () -> Unit) {
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = shownDesc,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
+                    lineHeight = 19.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis
@@ -575,23 +620,37 @@ private fun RepoCard(repo: RepoItem, useChinese: Boolean, onClick: () -> Unit) {
 
             Spacer(Modifier.height(10.dp))
             Row(
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Surface(
+                    color = Color(0xFF0F172A),
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text(
+                        text = repo.language,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
                 Text(
-                    text = repo.language,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.secondary
+                    text = "★ ${formatCompactCount(repo.totalStars)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false
                 )
                 Text(
-                    text = "总计 ★ ${repo.totalStars}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "Fork ${repo.forks}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = "Fork ${formatCompactCount(repo.forks)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
@@ -620,160 +679,210 @@ private fun SettingsView(
     var otaStatusText by remember { mutableStateOf("当前版本：v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})") }
     var availableRelease by remember { mutableStateOf<OtaReleaseInfo?>(null) }
 
+    val sharePromoText = remember { buildPromoShareText(EndpointVault.promoDownloadUrl) }
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column {
-                Text("项目简介自动翻译中文", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    "榜单与推送通知优先显示中文简介（可在首页随时切换）",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Switch(
-                checked = translateToZh,
-                onCheckedChange = onTranslateToggle
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column {
-                Text("每日定时推送通知", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    "后台自动检查今日新榜单并弹出通知",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Switch(
-                checked = pushEnabled,
-                onCheckedChange = { pushEnabled = it }
-            )
-        }
-
-        OutlinedTextField(
-            value = pushHour,
-            onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) pushHour = it },
-            label = { Text("每日推送小时（0-23，建议 9）") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Button(
-            onClick = {
-                prefs.pushEnabled = pushEnabled
-                val hour = pushHour.toIntOrNull()?.coerceIn(0, 23) ?: 9
-                prefs.pushHour = hour
-                if (pushEnabled) {
-                    DailyCheckScheduler.schedule(context, hour, 0)
-                    onNotifyMessage("已保存，将在每天 ${"%02d".format(hour)}:00 检查并推送")
-                } else {
-                    DailyCheckScheduler.cancel(context)
-                    onNotifyMessage("已保存（已关闭每日推送）")
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("保存推送设置")
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(
-                onClick = {
-                    scope.launch {
-                        try {
-                            onNotifyMessage(api.checkHealth())
-                        } catch (e: Exception) {
-                            onNotifyMessage(e.message ?: "连接异常")
-                        }
-                    }
-                },
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("测试安全连接")
-            }
-
-            OutlinedButton(
-                onClick = {
-                    scope.launch {
-                        try {
-                            val summary = api.fetchLatestSummary()
-                            if (!summary.hasData) {
-                                onNotifyMessage("暂无可推送的数据")
-                            } else {
-                                val ok = NotificationHelper.showDigestNotification(context, summary)
-                                onNotifyMessage(if (ok) "已发送测试通知" else "请先授予通知权限")
-                            }
-                        } catch (e: Exception) {
-                            onNotifyMessage(e.message ?: "拉取失败")
-                        }
-                    }
-                },
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(Icons.Default.Notifications, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("测试推送")
-            }
-        }
-
-        OutlinedButton(
-            onClick = {
-                scope.launch {
-                    try {
-                        onNotifyMessage(api.triggerRemoteRefresh())
-                    } catch (e: Exception) {
-                        onNotifyMessage(e.message ?: "同步失败")
-                    }
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("立即同步云端最新榜单")
-        }
-
+        // Section 1: Display & Push settings
         Card(
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, Color(0xFF1E293B)),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             modifier = Modifier.fillMaxWidth()
         ) {
-            val sharePromoText = remember { buildPromoShareText(EndpointVault.promoDownloadUrl) }
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "项目简介自动翻译中文",
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "榜单与通知优先显示中文（首页可随时切换）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = translateToZh, onCheckedChange = onTranslateToggle)
+                }
+
+                HorizontalDivider(color = Color(0xFF1E293B))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "每日定时推送通知",
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "后台自动检查今日新榜单并弹出提醒",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = pushEnabled, onCheckedChange = { pushEnabled = it })
+                }
+
+                OutlinedTextField(
+                    value = pushHour,
+                    onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) pushHour = it },
+                    label = { Text("每日推送小时（0-23，建议 9）", maxLines = 1) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Button(
+                    onClick = {
+                        prefs.pushEnabled = pushEnabled
+                        val hour = pushHour.toIntOrNull()?.coerceIn(0, 23) ?: 9
+                        prefs.pushHour = hour
+                        if (pushEnabled) {
+                            DailyCheckScheduler.schedule(context, hour, 0)
+                            onNotifyMessage("已保存，将在每天 ${"%02d".format(hour)}:00 检查并推送")
+                        } else {
+                            DailyCheckScheduler.cancel(context)
+                            onNotifyMessage("已保存（已关闭每日推送）")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("保存推送设置", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+
+        // Section 2: Diagnostics & Sync
+        Card(
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, Color(0xFF1E293B)),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("服务检测与同步", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        onClick = {
+                            scope.launch {
+                                try {
+                                    onNotifyMessage(api.checkHealth())
+                                } catch (e: Exception) {
+                                    onNotifyMessage(e.message ?: "连接异常")
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("测试连接", maxLines = 1, softWrap = false)
+                    }
+
+                    OutlinedButton(
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        onClick = {
+                            scope.launch {
+                                try {
+                                    val summary = api.fetchLatestSummary()
+                                    if (!summary.hasData) {
+                                        onNotifyMessage("暂无可推送的数据")
+                                    } else {
+                                        val ok = NotificationHelper.showDigestNotification(context, summary)
+                                        onNotifyMessage(if (ok) "已发送测试通知" else "请先授予通知权限")
+                                    }
+                                } catch (e: Exception) {
+                                    onNotifyMessage(e.message ?: "拉取失败")
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Notifications, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("测试推送", maxLines = 1, softWrap = false)
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            try {
+                                onNotifyMessage(api.triggerRemoteRefresh())
+                            } catch (e: Exception) {
+                                onNotifyMessage(e.message ?: "同步失败")
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("立即同步云端最新榜单", maxLines = 1, softWrap = false)
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        context.startActivity(intent)
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("电池优化白名单设置", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+
+        // Section 3: Referral & Promo Share
+        Card(
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, Color(0xFF1E293B)),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Column(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Share, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Icon(Icons.Default.Share, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("推荐与推广分享", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 }
                 Surface(
                     color = Color(0xFF0F172A),
                     shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, Color(0xFF1E293B)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = sharePromoText,
                         style = MaterialTheme.typography.bodySmall,
+                        lineHeight = 19.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(12.dp)
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         onClick = {
                             copyTextToClipboard(context, sharePromoText)
                             onNotifyMessage("已复制推广文案与下载链接")
@@ -781,22 +890,26 @@ private fun SettingsView(
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("一键复制")
+                        Spacer(Modifier.width(5.dp))
+                        Text("复制文案", maxLines = 1, softWrap = false)
                     }
                     Button(
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         onClick = { shareTextToOtherApps(context, sharePromoText) },
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("分享到其他 App")
+                        Spacer(Modifier.width(5.dp))
+                        Text("分享推广", maxLines = 1, softWrap = false)
                     }
                 }
             }
         }
 
+        // Section 4: OTA Update
         Card(
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, Color(0xFF1E293B)),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -805,9 +918,9 @@ private fun SettingsView(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("应用更新（三平台并发测速）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text("应用更新（三平台测速）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 }
                 Text(
                     text = otaStatusText,
@@ -848,7 +961,7 @@ private fun SettingsView(
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("下载并安装 v${rel.versionName}")
+                        Text("下载并安装 v${rel.versionName}", maxLines = 1, softWrap = false)
                     }
                 } else {
                     OutlinedButton(
@@ -873,22 +986,19 @@ private fun SettingsView(
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(if (otaChecking) "检测中..." else "检查应用更新")
+                        Text(if (otaChecking) "检测中..." else "检查应用更新", maxLines = 1, softWrap = false)
                     }
                 }
             }
         }
-
-        OutlinedButton(
-            onClick = {
-                val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                context.startActivity(intent)
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("打开电池优化设置（提升国产机定时推送稳定性）")
-        }
     }
+}
+
+private fun formatCompactCount(n: Int): String = when {
+    n >= 100_000 -> "${n / 1000}k"
+    n >= 10_000 -> String.format("%.1fk", n / 1000.0)
+    n >= 1_000 -> String.format("%.1fk", n / 1000.0)
+    else -> n.toString()
 }
 
 private fun buildPromoShareText(downloadUrl: String): String {

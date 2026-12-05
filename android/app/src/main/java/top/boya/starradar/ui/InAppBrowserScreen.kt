@@ -7,12 +7,18 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -21,7 +27,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -29,6 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -41,7 +47,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -68,10 +76,10 @@ fun InAppBrowserScreen(
     val snackbar = remember { SnackbarHostState() }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var pageTitle by remember { mutableStateOf(repo.fullName) }
+    var pageTitle by remember { mutableStateOf(repo.fullName.substringAfter('/')) }
     var loadProgress by remember { mutableIntStateOf(0) }
+    var canGoBack by remember { mutableStateOf(false) }
 
-    // Cloud-cached README mode (instant) vs Live GitHub page mode
     var useCachedMode by remember { mutableStateOf(true) }
     var useChinese by remember { mutableStateOf(initialUseChinese) }
     var cachedReadme by remember { mutableStateOf<RepoReadme?>(cache.loadReadme(repo.fullName)) }
@@ -85,7 +93,6 @@ fun InAppBrowserScreen(
         wv.loadDataWithBaseURL(repo.url, html, "text/html", "UTF-8", null)
     }
 
-    // Load cached README from cloud host (with ETag)
     LaunchedEffect(repo.fullName) {
         val local = cachedReadme
         if (local != null && local.hasReadme) {
@@ -105,7 +112,6 @@ fun InAppBrowserScreen(
                         renderCachedIntoWebView(webViewRef, remote, useChinese)
                     }
                 } else {
-                    // Repo has no README cached: fall back seamlessly to live GitHub page
                     useCachedMode = false
                     webViewRef?.loadUrl(repo.url)
                 }
@@ -190,8 +196,18 @@ fun InAppBrowserScreen(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.Default.Close, contentDescription = "关闭")
+                    IconButton(onClick = {
+                        val wv = webViewRef
+                        if (!useCachedMode && wv != null && wv.canGoBack()) {
+                            wv.goBack()
+                        } else {
+                            onClose()
+                        }
+                    }) {
+                        Icon(
+                            imageVector = if (!useCachedMode && canGoBack) Icons.AutoMirrored.Filled.ArrowBack else Icons.Default.Close,
+                            contentDescription = "返回"
+                        )
                     }
                 },
                 title = {
@@ -199,20 +215,24 @@ fun InAppBrowserScreen(
                         Text(
                             text = pageTitle,
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.titleSmall
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = if (useCachedMode) "云端秒开 · 完整预译" else "GitHub 实时页",
+                            text = if (useCachedMode) "云端秒开 · 完整预译" else "GitHub 原页",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.secondary
                         )
                     }
                 },
                 actions = {
-                    // Instant 0ms Chinese/Original toggle in cached mode, or live translate in live mode
-                    FilterChip(
-                        selected = if (useCachedMode) useChinese else livePageTranslated,
+                    val activeZh = if (useCachedMode) useChinese else livePageTranslated
+                    Surface(
                         onClick = {
                             if (useCachedMode) {
                                 useChinese = !useChinese
@@ -221,21 +241,38 @@ fun InAppBrowserScreen(
                                 toggleLivePageTranslation()
                             }
                         },
-                        label = {
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (activeZh) Color(0xFF422006) else Color(0xFF1E293B),
+                        border = BorderStroke(
+                            1.dp,
+                            if (activeZh) MaterialTheme.colorScheme.primary else Color(0xFF334155)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.Translate,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = if (activeZh) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.width(4.dp))
                             Text(
-                                if (useCachedMode) {
+                                text = if (useCachedMode) {
                                     if (useChinese) "中文" else "原文"
                                 } else {
                                     if (livePageTranslated) "还原" else "译"
-                                }
+                                },
+                                maxLines = 1,
+                                softWrap = false,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (activeZh) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                             )
-                        },
-                        leadingIcon = {
-                            Icon(Icons.Default.Translate, contentDescription = null, modifier = Modifier.size(15.dp))
                         }
-                    )
+                    }
 
-                    // Switch between Cloud Cached Reader and Live GitHub Page
                     IconButton(onClick = {
                         if (useCachedMode) {
                             useCachedMode = false
@@ -243,7 +280,7 @@ fun InAppBrowserScreen(
                             webViewRef?.loadUrl(repo.url)
                         } else if (cachedReadme?.hasReadme == true) {
                             useCachedMode = true
-                            pageTitle = repo.fullName
+                            pageTitle = repo.fullName.substringAfter('/')
                             renderCachedIntoWebView(webViewRef, cachedReadme, useChinese)
                         } else {
                             scope.launch { snackbar.showSnackbar("该项目暂无云端 README 缓存") }
@@ -251,18 +288,12 @@ fun InAppBrowserScreen(
                     }) {
                         Icon(
                             imageVector = Icons.Default.Language,
-                            contentDescription = if (useCachedMode) "打开 GitHub 原页" else "切回云端缓存",
+                            contentDescription = if (useCachedMode) "打开原页" else "切回缓存",
                             tint = if (!useCachedMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                         )
                     }
 
                     if (!useCachedMode) {
-                        IconButton(onClick = {
-                            val wv = webViewRef
-                            if (wv != null && wv.canGoBack()) wv.goBack()
-                        }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "后退")
-                        }
                         IconButton(onClick = {
                             livePageTranslated = false
                             webViewRef?.reload()
@@ -307,7 +338,6 @@ fun InAppBrowserScreen(
                                     val targetUrl = request?.url?.toString().orEmpty()
                                     val scheme = request?.url?.scheme?.lowercase().orEmpty()
                                     if (scheme != "https" && scheme != "http") return true
-                                    // Clicking a link inside cached README transitions smoothly to in-app live mode
                                     if (useCachedMode && targetUrl.isNotBlank()) {
                                         useCachedMode = false
                                         livePageTranslated = false
@@ -317,6 +347,7 @@ fun InAppBrowserScreen(
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
+                                    canGoBack = view?.canGoBack() == true
                                     if (!useCachedMode) {
                                         livePageTranslated = false
                                         view?.title?.takeIf { it.isNotBlank() }?.let { pageTitle = it }

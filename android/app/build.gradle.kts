@@ -10,8 +10,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersionCode = 5
-val appVersionName = "1.2.2"
+val appVersionCode = 6
+val appVersionName = "1.2.3"
 
 val endpointsGenDir = layout.buildDirectory.dir("generated/source/endpoints")
 
