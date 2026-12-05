@@ -1,0 +1,10 @@
+{
+    "versionCode":  2,
+    "versionName":  "1.1.0",
+    "apkFileName":  "GitHubStarRadar-v1.1.0.apk",
+    "sha256":  "7e2369538a3b53dfca0153c672ee3086e4312e6bcea219a03b58f5ec9511a3b6",
+    "fileSizeBytes":  1486646,
+    "releaseNotes":  "v1.1.0: 全链路 HTTPS 加密通信、隐藏服务器地址、内置 WebView 浏览器与页面中文翻译、AES-256-GCM + R8 安全加固、三平台并发测速 OTA 更新",
+    "publishedAt":  "2026-12-05 15:57:15",
+    "mandatory":  false
+}
