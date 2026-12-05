@@ -15,8 +15,8 @@ import java.util.concurrent.TimeUnit
 
 class RadarApiClient {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
     private fun baseUrl(): String {
@@ -27,11 +27,17 @@ class RadarApiClient {
         return url
     }
 
+    /**
+     * Fetches daily ranking. Returns null when server responds with 304 Not Modified
+     * (meaning caller's cached copy is already up to date).
+     */
     suspend fun fetchDaily(
         date: String? = null,
         language: String? = null,
-        limit: Int = 30
-    ): DailyResponse = withContext(Dispatchers.IO) {
+        limit: Int = 30,
+        ifNoneMatch: String? = null,
+        onRawResponse: ((String, String?) -> Unit)? = null
+    ): DailyResponse? = withContext(Dispatchers.IO) {
         val target = "${baseUrl()}${EndpointVault.pathDaily}".toHttpUrlOrNull()?.newBuilder()
             ?: throw IOException("请求初始化失败")
         target.addQueryParameter("limit", limit.toString())
@@ -40,12 +46,20 @@ class RadarApiClient {
             target.addQueryParameter("lang", language)
         }
 
-        val req = Request.Builder().url(target.build()).get().build()
+        val reqBuilder = Request.Builder().url(target.build()).get()
+        if (!ifNoneMatch.isNullOrBlank()) {
+            reqBuilder.header("If-None-Match", ifNoneMatch)
+        }
+
         try {
-            client.newCall(req).execute().use { resp ->
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (resp.code == 304) return@withContext null
                 if (!resp.isSuccessful) throw IOException("服务响应异常 (${resp.code})")
-                val json = JSONObject(resp.body?.string().orEmpty())
-                val repos = parseRepos(json.optJSONArray("repos"))
+                val raw = resp.body?.string().orEmpty()
+                val etag = resp.header("ETag")
+                onRawResponse?.invoke(raw, etag)
+                val json = JSONObject(raw)
+                val repos = parseReposJson(json.optJSONArray("repos"))
                 val langs = mutableListOf<String>()
                 val langArr = json.optJSONArray("languages")
                 if (langArr != null) {
@@ -57,11 +71,53 @@ class RadarApiClient {
                     date = json.optString("date").takeIf { it.isNotBlank() && it != "null" },
                     count = json.optInt("count", repos.size),
                     languages = langs,
-                    repos = repos
+                    repos = repos,
+                    etag = etag
                 )
             }
-        } catch (e: IOException) {
+        } catch (_: IOException) {
             throw IOException("无法连接数据服务，请检查网络后重试")
+        }
+    }
+
+    /**
+     * Fetches cloud-cached & pre-translated README HTML. Returns null on 304 Not Modified.
+     */
+    suspend fun fetchReadme(
+        fullName: String,
+        ifNoneMatch: String? = null,
+        onRawResponse: ((String, String?) -> Unit)? = null
+    ): RepoReadme? = withContext(Dispatchers.IO) {
+        val target = "${baseUrl()}${EndpointVault.pathReadme}".toHttpUrlOrNull()?.newBuilder()
+            ?: throw IOException("请求初始化失败")
+        target.addQueryParameter("repo", fullName)
+
+        val reqBuilder = Request.Builder().url(target.build()).get()
+        if (!ifNoneMatch.isNullOrBlank()) {
+            reqBuilder.header("If-None-Match", ifNoneMatch)
+        }
+
+        try {
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (resp.code == 304) return@withContext null
+                if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+                val raw = resp.body?.string().orEmpty()
+                val etag = resp.header("ETag")
+                onRawResponse?.invoke(raw, etag)
+                val obj = JSONObject(raw)
+                RepoReadme(
+                    fullName = obj.optString("full_name", fullName),
+                    url = obj.optString("url", "https://github.com/$fullName"),
+                    hasReadme = obj.optBoolean("has_readme", false),
+                    hasZh = obj.optBoolean("has_zh", false),
+                    readmeHtml = obj.optString("readme_html", ""),
+                    readmeZhHtml = obj.optString("readme_zh_html", ""),
+                    updatedAt = obj.optString("updated_at", ""),
+                    etag = etag
+                )
+            }
+        } catch (_: IOException) {
+            throw IOException("读取云端缓存失败")
         }
     }
 
@@ -75,7 +131,7 @@ class RadarApiClient {
                     hasData = json.optBoolean("has_data", false),
                     digestId = json.optString("digest_id", ""),
                     date = json.optString("date").takeIf { it.isNotBlank() && it != "null" },
-                    topRepos = parseRepos(json.optJSONArray("top_repos"))
+                    topRepos = parseReposJson(json.optJSONArray("top_repos"))
                 )
             }
         } catch (_: IOException) {
@@ -134,22 +190,25 @@ class RadarApiClient {
         }
     }
 
-    private fun parseRepos(arr: JSONArray?): List<RepoItem> {
-        if (arr == null) return emptyList()
-        return List(arr.length()) { i ->
-            val obj = arr.getJSONObject(i)
-            RepoItem(
-                rank = obj.optInt("rank", i + 1),
-                fullName = obj.optString("full_name", ""),
-                url = obj.optString("url", ""),
-                description = obj.optString("description", ""),
-                descriptionZh = obj.optString("description_zh", ""),
-                language = obj.optString("language", "Unknown"),
-                totalStars = obj.optInt("total_stars", 0),
-                forks = obj.optInt("forks", 0),
-                starsToday = obj.optInt("stars_today", 0),
-                fetchedAt = obj.optString("fetched_at", "")
-            )
+    companion object {
+        fun parseReposJson(arr: JSONArray?): List<RepoItem> {
+            if (arr == null) return emptyList()
+            return List(arr.length()) { i ->
+                val obj = arr.getJSONObject(i)
+                RepoItem(
+                    rank = obj.optInt("rank", i + 1),
+                    fullName = obj.optString("full_name", ""),
+                    url = obj.optString("url", ""),
+                    description = obj.optString("description", ""),
+                    descriptionZh = obj.optString("description_zh", ""),
+                    language = obj.optString("language", "Unknown"),
+                    totalStars = obj.optInt("total_stars", 0),
+                    forks = obj.optInt("forks", 0),
+                    starsToday = obj.optInt("stars_today", 0),
+                    fetchedAt = obj.optString("fetched_at", ""),
+                    hasReadme = obj.optInt("has_readme", 0) == 1
+                )
+            }
         }
     }
 }

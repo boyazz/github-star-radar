@@ -56,6 +56,13 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_snapshots_date_stars
                 ON daily_snapshots (snapshot_date, stars_today DESC, rank ASC);
 
+            CREATE TABLE IF NOT EXISTS repo_readmes (
+                full_name TEXT PRIMARY KEY,
+                readme_html TEXT NOT NULL DEFAULT '',
+                readme_zh_html TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS fetch_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 snapshot_date TEXT NOT NULL,
@@ -67,7 +74,6 @@ def init_db() -> None:
             );
             """
         )
-        # Auto-migrate existing DB if description_zh column is missing
         cols = {
             r["name"]
             for r in conn.execute("PRAGMA table_info(daily_snapshots)").fetchall()
@@ -112,6 +118,23 @@ def save_snapshot(
                     now_iso,
                 ),
             )
+            if repo.get("readme_html") or repo.get("readme_zh_html"):
+                conn.execute(
+                    """
+                    INSERT INTO repo_readmes (full_name, readme_html, readme_zh_html, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(full_name) DO UPDATE SET
+                        readme_html = excluded.readme_html,
+                        readme_zh_html = excluded.readme_zh_html,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        repo["full_name"],
+                        repo.get("readme_html") or "",
+                        repo.get("readme_zh_html") or "",
+                        now_iso,
+                    ),
+                )
         conn.execute(
             """
             INSERT INTO fetch_logs (snapshot_date, status, repo_count, source, message, created_at)
@@ -165,21 +188,36 @@ def get_daily_repos(
             return None, []
 
         sql = """
-            SELECT rank, full_name, url, description, description_zh, language,
-                   total_stars, forks, stars_today, source, fetched_at
-            FROM daily_snapshots
-            WHERE snapshot_date = ?
+            SELECT d.rank, d.full_name, d.url, d.description, d.description_zh, d.language,
+                   d.total_stars, d.forks, d.stars_today, d.source, d.fetched_at,
+                   CASE WHEN r.readme_html IS NOT NULL AND LENGTH(r.readme_html) > 0 THEN 1 ELSE 0 END AS has_readme
+            FROM daily_snapshots d
+            LEFT JOIN repo_readmes r ON r.full_name = d.full_name
+            WHERE d.snapshot_date = ?
         """
         params: list[Any] = [target_date]
         if language and language.lower() != "all":
-            sql += " AND LOWER(language) = LOWER(?)"
+            sql += " AND LOWER(d.language) = LOWER(?)"
             params.append(language)
 
-        sql += " ORDER BY stars_today DESC, rank ASC LIMIT ?"
+        sql += " ORDER BY d.stars_today DESC, d.rank ASC LIMIT ?"
         params.append(limit)
 
         rows = conn.execute(sql, params).fetchall()
     return target_date, [dict(r) for r in rows]
+
+
+def get_repo_readme(full_name: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT full_name, readme_html, readme_zh_html, updated_at
+            FROM repo_readmes
+            WHERE full_name = ?
+            """,
+            (full_name,),
+        ).fetchone()
+    return dict(row) if row else None
 
 
 def get_last_fetch_info() -> dict[str, Any] | None:
@@ -193,3 +231,14 @@ def get_last_fetch_info() -> dict[str, Any] | None:
             """
         ).fetchone()
     return dict(row) if row else None
+
+
+def get_cache_version_token() -> str:
+    """Fast token reflecting the latest DB write, used to auto-invalidate in-memory cache."""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(MAX(id), 0) AS max_id, COALESCE(MAX(created_at), '') AS ts FROM fetch_logs WHERE status = 'ok'"
+        ).fetchone()
+    if not row:
+        return "0"
+    return f"{row['max_id']}:{row['ts']}"

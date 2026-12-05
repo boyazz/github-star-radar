@@ -7,16 +7,21 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -27,72 +32,121 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import top.boya.starradar.data.LocalCache
 import top.boya.starradar.data.RadarApiClient
+import top.boya.starradar.data.RepoItem
+import top.boya.starradar.data.RepoReadme
 
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun InAppBrowserScreen(
-    title: String,
-    initialUrl: String,
+    repo: RepoItem,
+    initialUseChinese: Boolean,
     api: RadarApiClient,
     onClose: () -> Unit
 ) {
+    val context = LocalContext.current
+    val cache = remember { LocalCache(context) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var pageTitle by remember { mutableStateOf(title) }
+    var pageTitle by remember { mutableStateOf(repo.fullName) }
     var loadProgress by remember { mutableIntStateOf(0) }
-    var isTranslated by remember { mutableStateOf(false) }
-    var translating by remember { mutableStateOf(false) }
+
+    // Cloud-cached README mode (instant) vs Live GitHub page mode
+    var useCachedMode by remember { mutableStateOf(true) }
+    var useChinese by remember { mutableStateOf(initialUseChinese) }
+    var cachedReadme by remember { mutableStateOf<RepoReadme?>(cache.loadReadme(repo.fullName)) }
+    var loadingCache by remember { mutableStateOf(cachedReadme == null) }
+    var livePageTranslated by remember { mutableStateOf(false) }
+    var translatingLive by remember { mutableStateOf(false) }
+
+    fun renderCachedIntoWebView(wv: WebView?, readme: RepoReadme?, zh: Boolean) {
+        if (wv == null || readme == null || !readme.hasReadme) return
+        val html = if (zh && readme.readmeZhHtml.isNotBlank()) readme.readmeZhHtml else readme.readmeHtml
+        wv.loadDataWithBaseURL(repo.url, html, "text/html", "UTF-8", null)
+    }
+
+    // Load cached README from cloud host (with ETag)
+    LaunchedEffect(repo.fullName) {
+        val local = cachedReadme
+        if (local != null && local.hasReadme) {
+            loadingCache = false
+            renderCachedIntoWebView(webViewRef, local, useChinese)
+        }
+        try {
+            val remote = api.fetchReadme(
+                fullName = repo.fullName,
+                ifNoneMatch = local?.etag,
+                onRawResponse = { raw, etag -> cache.saveReadme(repo.fullName, raw, etag) }
+            )
+            if (remote != null) {
+                cachedReadme = remote
+                if (remote.hasReadme) {
+                    if (useCachedMode) {
+                        renderCachedIntoWebView(webViewRef, remote, useChinese)
+                    }
+                } else {
+                    // Repo has no README cached: fall back seamlessly to live GitHub page
+                    useCachedMode = false
+                    webViewRef?.loadUrl(repo.url)
+                }
+            }
+        } catch (_: Exception) {
+            if (cachedReadme == null) {
+                useCachedMode = false
+                webViewRef?.loadUrl(repo.url)
+            }
+        } finally {
+            loadingCache = false
+        }
+    }
 
     BackHandler {
         val wv = webViewRef
-        if (wv != null && wv.canGoBack()) {
+        if (!useCachedMode && wv != null && wv.canGoBack()) {
             wv.goBack()
         } else {
             onClose()
         }
     }
 
-    fun togglePageTranslation() {
+    fun toggleLivePageTranslation() {
         val wv = webViewRef ?: return
-        if (translating) return
-
-        if (isTranslated) {
-            val restoreJs = """
-                (function() {
-                    document.querySelectorAll('[data-sr-orig]').forEach(function(el) {
-                        el.textContent = el.getAttribute('data-sr-orig');
-                        el.removeAttribute('data-sr-orig');
-                    });
-                })();
-            """.trimIndent()
-            wv.evaluateJavascript(restoreJs, null)
-            isTranslated = false
+        if (translatingLive) return
+        if (livePageTranslated) {
+            wv.evaluateJavascript(
+                "(function(){document.querySelectorAll('[data-sr-orig]').forEach(function(e){e.textContent=e.getAttribute('data-sr-orig');e.removeAttribute('data-sr-orig');});})();",
+                null
+            )
+            livePageTranslated = false
             return
         }
-
-        translating = true
+        translatingLive = true
         val extractJs = """
             (function() {
                 var nodes = Array.from(document.querySelectorAll('article p, article h1, article h2, article h3, article li, p.f4'));
                 var picked = [];
                 var idx = 0;
-                for (var i = 0; i < nodes.length && picked.length < 20; i++) {
+                for (var i = 0; i < nodes.length && picked.length < 25; i++) {
                     var el = nodes[i];
                     var txt = (el.textContent || '').trim();
                     if (txt.length >= 12 && txt.length <= 500 && !/[\u4e00-\u9fff]{6,}/.test(txt)) {
@@ -105,7 +159,6 @@ fun InAppBrowserScreen(
                 return JSON.stringify(picked);
             })();
         """.trimIndent()
-
         wv.evaluateJavascript(extractJs) { rawResult ->
             scope.launch {
                 try {
@@ -117,22 +170,16 @@ fun InAppBrowserScreen(
                     } else {
                         val translated = api.translateTexts(texts)
                         val jsonArr = JSONArray(translated).toString()
-                        val applyJs = """
-                            (function(list) {
-                                for (var i = 0; i < list.length; i++) {
-                                    var el = document.querySelector('[data-sr-id="' + i + '"]');
-                                    if (el && list[i]) { el.textContent = list[i]; }
-                                }
-                            })($jsonArr);
-                        """.trimIndent()
-                        wv.evaluateJavascript(applyJs, null)
-                        isTranslated = true
-                        snackbar.showSnackbar("已将页面主要内容翻译为中文")
+                        wv.evaluateJavascript(
+                            "(function(l){for(var i=0;i<l.length;i++){var e=document.querySelector('[data-sr-id=\"'+i+'\"]');if(e&&l[i])e.textContent=l[i];}})($jsonArr);",
+                            null
+                        )
+                        livePageTranslated = true
                     }
                 } catch (_: Exception) {
-                    snackbar.showSnackbar("页面翻译失败，请稍后重试")
+                    snackbar.showSnackbar("实时翻译失败，请稍后重试")
                 } finally {
-                    translating = false
+                    translatingLive = false
                 }
             }
         }
@@ -148,88 +195,154 @@ fun InAppBrowserScreen(
                     }
                 },
                 title = {
-                    Text(
-                        text = pageTitle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                },
-                actions = {
-                    IconButton(onClick = { togglePageTranslation() }) {
-                        Icon(
-                            imageVector = Icons.Default.Translate,
-                            contentDescription = "中英翻译",
-                            tint = if (isTranslated) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    Column {
+                        Text(
+                            text = pageTitle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = if (useCachedMode) "云端秒开 · 完整预译" else "GitHub 实时页",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary
                         )
                     }
+                },
+                actions = {
+                    // Instant 0ms Chinese/Original toggle in cached mode, or live translate in live mode
+                    FilterChip(
+                        selected = if (useCachedMode) useChinese else livePageTranslated,
+                        onClick = {
+                            if (useCachedMode) {
+                                useChinese = !useChinese
+                                renderCachedIntoWebView(webViewRef, cachedReadme, useChinese)
+                            } else {
+                                toggleLivePageTranslation()
+                            }
+                        },
+                        label = {
+                            Text(
+                                if (useCachedMode) {
+                                    if (useChinese) "中文" else "原文"
+                                } else {
+                                    if (livePageTranslated) "还原" else "译"
+                                }
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Default.Translate, contentDescription = null, modifier = Modifier.size(15.dp))
+                        }
+                    )
+
+                    // Switch between Cloud Cached Reader and Live GitHub Page
                     IconButton(onClick = {
-                        val wv = webViewRef
-                        if (wv != null && wv.canGoBack()) wv.goBack()
+                        if (useCachedMode) {
+                            useCachedMode = false
+                            livePageTranslated = false
+                            webViewRef?.loadUrl(repo.url)
+                        } else if (cachedReadme?.hasReadme == true) {
+                            useCachedMode = true
+                            pageTitle = repo.fullName
+                            renderCachedIntoWebView(webViewRef, cachedReadme, useChinese)
+                        } else {
+                            scope.launch { snackbar.showSnackbar("该项目暂无云端 README 缓存") }
+                        }
                     }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "后退")
+                        Icon(
+                            imageVector = Icons.Default.Language,
+                            contentDescription = if (useCachedMode) "打开 GitHub 原页" else "切回云端缓存",
+                            tint = if (!useCachedMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
                     }
-                    IconButton(onClick = {
-                        isTranslated = false
-                        webViewRef?.reload()
-                    }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "刷新")
+
+                    if (!useCachedMode) {
+                        IconButton(onClick = {
+                            val wv = webViewRef
+                            if (wv != null && wv.canGoBack()) wv.goBack()
+                        }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "后退")
+                        }
+                        IconButton(onClick = {
+                            livePageTranslated = false
+                            webViewRef?.reload()
+                        }) {
+                            Icon(Icons.Default.Refresh, contentDescription = "刷新")
+                        }
                     }
                 }
             )
         }
     ) { padding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            if (loadProgress in 1..99) {
-                LinearProgressIndicator(
-                    progress = { loadProgress / 100f },
-                    modifier = Modifier.fillMaxWidth()
+            Column(Modifier.fillMaxSize()) {
+                if (!useCachedMode && loadProgress in 1..99) {
+                    LinearProgressIndicator(
+                        progress = { loadProgress / 100f },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            setBackgroundColor(0xFF0B1120.toInt())
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.loadWithOverviewMode = true
+                            settings.useWideViewPort = true
+                            settings.builtInZoomControls = true
+                            settings.displayZoomControls = false
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean {
+                                    val targetUrl = request?.url?.toString().orEmpty()
+                                    val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                                    if (scheme != "https" && scheme != "http") return true
+                                    // Clicking a link inside cached README transitions smoothly to in-app live mode
+                                    if (useCachedMode && targetUrl.isNotBlank()) {
+                                        useCachedMode = false
+                                        livePageTranslated = false
+                                    }
+                                    return false
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    if (!useCachedMode) {
+                                        livePageTranslated = false
+                                        view?.title?.takeIf { it.isNotBlank() }?.let { pageTitle = it }
+                                    }
+                                }
+                            }
+
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    loadProgress = newProgress
+                                }
+                            }
+
+                            webViewRef = this
+                            val initial = cachedReadme
+                            if (useCachedMode && initial != null && initial.hasReadme) {
+                                renderCachedIntoWebView(this, initial, useChinese)
+                            }
+                        }
+                    }
                 )
             }
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.loadWithOverviewMode = true
-                        settings.useWideViewPort = true
-                        settings.builtInZoomControls = true
-                        settings.displayZoomControls = false
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
 
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): Boolean {
-                                val scheme = request?.url?.scheme?.lowercase().orEmpty()
-                                // Keep all http/https navigation inside the app; block external app jumps
-                                return scheme != "https" && scheme != "http"
-                            }
-
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                super.onPageFinished(view, url)
-                                isTranslated = false
-                                view?.title?.takeIf { it.isNotBlank() }?.let { pageTitle = it }
-                            }
-                        }
-
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                loadProgress = newProgress
-                            }
-                        }
-
-                        loadUrl(initialUrl)
-                        webViewRef = this
-                    }
-                }
-            )
+            if (loadingCache) {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+            }
         }
     }
 }

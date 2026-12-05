@@ -10,7 +10,8 @@ data class RepoItem(
     val totalStars: Int,
     val forks: Int,
     val starsToday: Int,
-    val fetchedAt: String
+    val fetchedAt: String,
+    val hasReadme: Boolean = false
 ) {
     fun displayDescription(useChinese: Boolean): String {
         return if (useChinese && descriptionZh.isNotBlank()) descriptionZh else description
@@ -21,7 +22,19 @@ data class DailyResponse(
     val date: String?,
     val count: Int,
     val languages: List<String>,
-    val repos: List<RepoItem>
+    val repos: List<RepoItem>,
+    val etag: String? = null
+)
+
+data class RepoReadme(
+    val fullName: String,
+    val url: String,
+    val hasReadme: Boolean,
+    val hasZh: Boolean,
+    val readmeHtml: String,
+    val readmeZhHtml: String,
+    val updatedAt: String,
+    val etag: String? = null
 )
 
 data class LatestSummary(

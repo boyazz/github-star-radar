@@ -3,12 +3,15 @@ from __future__ import annotations
 import logging
 import os
 import re
+import time
 from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import urljoin
 from zoneinfo import ZoneInfo
 
 import httpx
-from bs4 import BeautifulSoup
+import markdown
+from bs4 import BeautifulSoup, NavigableString
 from dotenv import load_dotenv
 
 from .db import init_db, log_fetch_error, save_snapshot
@@ -31,6 +34,8 @@ HEADERS = {
 }
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_LATIN_RE = re.compile(r"[A-Za-z]{2,}")
+_SKIP_TAGS = {"pre", "code", "script", "style", "svg", "kbd", "samp"}
 
 
 def _parse_int(text: str) -> int:
@@ -38,42 +43,224 @@ def _parse_int(text: str) -> int:
     return int(digits) if digits else 0
 
 
+def _is_mostly_chinese(text: str) -> bool:
+    cjk_count = len(_CJK_RE.findall(text))
+    return cjk_count >= max(4, len(text) // 3)
+
+
+def _translate_google_post(text: str, client: httpx.Client) -> str:
+    """Use POST to translate up to 4500 chars in a single request (avoids URL length & 429 bursts)."""
+    resp = client.post(
+        TRANSLATE_URL,
+        params={"client": "gtx", "sl": "auto", "tl": "zh-CN", "dt": "t"},
+        data={"q": text[:4500]},
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    if isinstance(data, list) and data and isinstance(data[0], list):
+        parts = [seg[0] for seg in data[0] if isinstance(seg, list) and seg and seg[0]]
+        return "".join(parts).strip()
+    return ""
+
+
+def _translate_bing_edge(text: str, client: httpx.Client) -> str:
+    """Fallback translator via Microsoft Edge Translate auth token."""
+    tok_resp = client.get("https://edge.microsoft.com/translate/auth")
+    tok_resp.raise_for_status()
+    token = tok_resp.text.strip()
+    resp = client.post(
+        "https://api-edge.cognitive.microsofttranslator.com/translate",
+        params={"from": "", "to": "zh-Hans", "api-version": "3.0"},
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        json=[{"Text": text[:4500]}],
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    return data[0]["translations"][0]["text"].strip()
+
+
 def translate_to_zh(text: str, client: httpx.Client | None = None) -> str:
-    """Translate short English text into Simplified Chinese via Google Translate endpoint."""
+    """Translate text into Simplified Chinese with Google POST + Bing Edge fallback."""
     cleaned = (text or "").strip()
     if not cleaned:
         return ""
-    # Skip if mostly Chinese already
-    cjk_count = len(_CJK_RE.findall(cleaned))
-    if cjk_count >= max(4, len(cleaned) // 3):
+    if _is_mostly_chinese(cleaned) or not _LATIN_RE.search(cleaned):
         return cleaned
 
     def _do(c: httpx.Client) -> str:
-        resp = c.get(
-            TRANSLATE_URL,
-            params={
-                "client": "gtx",
-                "sl": "auto",
-                "tl": "zh-CN",
-                "dt": "t",
-                "q": cleaned[:1000],
-            },
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        if isinstance(data, list) and data and isinstance(data[0], list):
-            parts = [seg[0] for seg in data[0] if isinstance(seg, list) and seg and seg[0]]
-            return "".join(parts).strip()
-        return cleaned
+        try:
+            res = _translate_google_post(cleaned, c)
+            if res:
+                return res
+        except Exception as g_err:
+            LOGGER.warning("Google translate fallback (%s)", g_err)
+        try:
+            return _translate_bing_edge(cleaned, c)
+        except Exception as b_err:
+            LOGGER.warning("Bing translate skipped (%s)", b_err)
+            return ""
 
-    try:
-        if client is not None:
-            return _do(client)
-        with httpx.Client(timeout=10.0, headers=HEADERS) as tmp_client:
-            return _do(tmp_client)
-    except Exception as exc:
-        LOGGER.warning("Translation skipped (%s)", exc)
-        return ""
+    if client is not None:
+        return _do(client)
+    with httpx.Client(timeout=15.0, headers=HEADERS) as tmp_client:
+        return _do(tmp_client)
+
+
+def _translate_batch_chunked(texts: list[str], client: httpx.Client) -> list[str]:
+    """Translate text segments in large 4000-char POST chunks (1-3 requests per README, zero 429 bursts)."""
+    if not texts:
+        return []
+    # Normalize internal newlines so each segment occupies exactly 1 line
+    sanitized = [re.sub(r"\s*\n+\s*", " ", t).strip() for t in texts]
+    results = list(texts)
+    batch_indices: list[int] = []
+    batch_buf: list[str] = []
+    batch_len = 0
+
+    def _flush() -> None:
+        nonlocal batch_indices, batch_buf, batch_len
+        if not batch_buf:
+            return
+        joined = "\n".join(batch_buf)
+        translated = translate_to_zh(joined, client=client)
+        if translated:
+            lines = [ln.strip() for ln in translated.splitlines() if ln.strip()]
+            if len(lines) == len(batch_indices):
+                for idx, tr in zip(batch_indices, lines):
+                    results[idx] = tr
+            else:
+                # Best-effort alignment if line count differs slightly
+                for idx, tr in zip(batch_indices, lines):
+                    results[idx] = tr
+        time.sleep(0.35)
+        batch_indices = []
+        batch_buf = []
+        batch_len = 0
+
+    for i, seg in enumerate(sanitized):
+        if not seg:
+            continue
+        if batch_len + len(seg) + 1 > 3800 or len(batch_buf) >= 40:
+            _flush()
+        batch_indices.append(i)
+        batch_buf.append(seg)
+        batch_len += len(seg) + 1
+    _flush()
+    return results
+
+
+def _fetch_raw_readme(full_name: str, client: httpx.Client) -> tuple[str, str]:
+    """Fetch raw README.md from GitHub raw CDN without burning GitHub API quota."""
+    candidates = [
+        ("HEAD", "README.md"),
+        ("main", "README.md"),
+        ("master", "README.md"),
+        ("HEAD", "readme.md"),
+    ]
+    for branch, filename in candidates:
+        url = f"https://raw.githubusercontent.com/{full_name}/{branch}/{filename}"
+        try:
+            resp = client.get(url, follow_redirects=True)
+            if resp.status_code == 200 and len(resp.text.strip()) > 30:
+                return resp.text[:45000], branch
+        except Exception:
+            continue
+    return "", "main"
+
+
+def _rewrite_relative_urls(soup: BeautifulSoup, full_name: str, branch: str) -> None:
+    raw_base = f"https://raw.githubusercontent.com/{full_name}/{branch}/"
+    blob_base = f"https://github.com/{full_name}/blob/{branch}/"
+    for img in soup.find_all("img"):
+        src = (img.get("src") or "").strip()
+        if src and not src.startswith(("http://", "https://", "data:")):
+            img["src"] = urljoin(raw_base, src.lstrip("./"))
+    for a in soup.find_all("a"):
+        href = (a.get("href") or "").strip()
+        if href and not href.startswith(("http://", "https://", "#", "mailto:")):
+            a["href"] = urljoin(blob_base, href.lstrip("./"))
+
+
+def _wrap_mobile_html(body_html: str) -> str:
+    return (
+        "<!doctype html><html><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<style>"
+        "body{background:#0B1120;color:#E2E8F0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;"
+        "line-height:1.68;padding:14px 16px 36px;margin:0;font-size:15px;word-wrap:break-word;}"
+        "h1,h2,h3,h4{color:#F8FAFC;border-bottom:1px solid #1E293B;padding-bottom:6px;margin-top:20px;}"
+        "a{color:#38BDF8;text-decoration:none;}"
+        "pre{background:#111827;border:1px solid #1E293B;border-radius:8px;padding:12px;overflow-x:auto;font-size:13px;}"
+        "code{background:#1E293B;border-radius:4px;padding:2px 5px;font-size:13px;font-family:monospace;}"
+        "pre code{background:transparent;padding:0;}"
+        "img{max-width:100%;height:auto;border-radius:6px;}"
+        "blockquote{border-left:3px solid #F59E0B;margin:12px 0;padding:4px 12px;color:#94A3B8;background:#111827;}"
+        "table{border-collapse:collapse;width:100%;display:block;overflow-x:auto;margin:12px 0;}"
+        "th,td{border:1px solid #334155;padding:6px 10px;text-align:left;font-size:13px;}"
+        "th{background:#1E293B;}"
+        "hr{border:none;border-top:1px solid #1E293B;margin:16px 0;}"
+        "</style></head><body>"
+        f"{body_html}"
+        "</body></html>"
+    )
+
+
+def _translate_html_to_zh(raw_body_html: str, client: httpx.Client) -> str:
+    """Translate all readable text nodes in rendered README HTML while preserving code blocks."""
+    soup = BeautifulSoup(raw_body_html, "lxml")
+    nodes: list[NavigableString] = []
+    texts: list[str] = []
+
+    for node in soup.find_all(string=True):
+        if not isinstance(node, NavigableString):
+            continue
+        if any(parent.name in _SKIP_TAGS for parent in node.parents if parent and parent.name):
+            continue
+        txt = str(node)
+        stripped = txt.strip()
+        if len(stripped) < 10 or (" " not in stripped and len(stripped) < 20) or not _LATIN_RE.search(stripped) or _is_mostly_chinese(stripped):
+            continue
+        nodes.append(node)
+        texts.append(stripped)
+
+    if not texts:
+        return raw_body_html
+
+    translated_list = _translate_batch_chunked(texts, client=client)
+    for node, orig, tr in zip(nodes, texts, translated_list):
+        if tr and tr != orig:
+            # Preserve leading/trailing whitespace around inline tags
+            raw_str = str(node)
+            lead = raw_str[: len(raw_str) - len(raw_str.lstrip())]
+            trail = raw_str[len(raw_str.rstrip()) :]
+            node.replace_with(f"{lead}{tr}{trail}")
+
+    body = soup.body
+    return body.decode_contents() if body else str(soup)
+
+
+def build_cached_readmes(repos: list[dict[str, Any]]) -> None:
+    """Pre-fetch & pre-translate complete README HTML for every trending repo on the cloud host."""
+    md = markdown.Markdown(extensions=["fenced_code", "tables", "nl2br"])
+    with httpx.Client(timeout=15.0, headers=HEADERS) as client:
+        for repo in repos:
+            full_name = repo["full_name"]
+            raw_md, branch = _fetch_raw_readme(full_name, client)
+            if not raw_md:
+                repo["readme_html"] = ""
+                repo["readme_zh_html"] = ""
+                continue
+            md.reset()
+            body_html = md.convert(raw_md)
+            soup = BeautifulSoup(body_html, "lxml")
+            for bad in soup.find_all(["script", "iframe", "object", "embed"]):
+                bad.decompose()
+            _rewrite_relative_urls(soup, full_name, branch)
+            clean_body = soup.body.decode_contents() if soup.body else str(soup)
+
+            zh_body = _translate_html_to_zh(clean_body, client=client)
+            repo["readme_html"] = _wrap_mobile_html(clean_body)
+            repo["readme_zh_html"] = _wrap_mobile_html(zh_body)
 
 
 def parse_trending_html(html: str, limit: int = 30) -> list[dict[str, Any]]:
@@ -146,7 +333,7 @@ def fetch_from_search_api(limit: int = 30) -> list[dict[str, Any]]:
     since_date = (datetime.now(TZ) - timedelta(days=7)).strftime("%Y-%m-%d")
     headers = {
         "Accept": "application/vnd.github+json",
-        "User-Agent": "github-star-radar/1.1",
+        "User-Agent": "github-star-radar/1.2",
     }
     token = os.getenv("GITHUB_TOKEN", "").strip()
     if token:
@@ -182,7 +369,7 @@ def fetch_from_search_api(limit: int = 30) -> list[dict[str, Any]]:
 
 
 def enrich_translations(repos: list[dict[str, Any]]) -> None:
-    with httpx.Client(timeout=10.0, headers=HEADERS) as client:
+    with httpx.Client(timeout=12.0, headers=HEADERS) as client:
         for repo in repos:
             desc = repo.get("description", "")
             if desc:
@@ -210,6 +397,7 @@ def run_daily_fetch(limit: int | None = None) -> dict[str, Any]:
             raise RuntimeError(err_msg) from fallback_err
 
     enrich_translations(repos)
+    build_cached_readmes(repos)
     count = save_snapshot(today, repos, source=source)
     return {
         "date": today,

@@ -75,6 +75,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import top.boya.starradar.data.AppPrefs
+import top.boya.starradar.data.LocalCache
 import top.boya.starradar.data.OtaInstallResult
 import top.boya.starradar.data.OtaReleaseInfo
 import top.boya.starradar.data.OtaUpdateManager
@@ -114,34 +115,61 @@ class MainActivity : ComponentActivity() {
 fun StarRadarMainScreen() {
     val context = LocalContext.current
     val prefs = remember { AppPrefs(context) }
+    val localCache = remember { LocalCache(context) }
     val api = remember { RadarApiClient() }
     val otaManager = remember { OtaUpdateManager(context) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
 
+    val initialCached = remember { localCache.loadDaily() }
     var currentTab by remember { mutableIntStateOf(0) }
-    var repos by remember { mutableStateOf<List<RepoItem>>(emptyList()) }
-    var languages by remember { mutableStateOf<List<String>>(emptyList()) }
+    var repos by remember { mutableStateOf(initialCached?.repos ?: emptyList()) }
+    var languages by remember {
+        mutableStateOf(
+            if (initialCached != null && initialCached.languages.isNotEmpty()) {
+                listOf("全部") + initialCached.languages
+            } else {
+                emptyList()
+            }
+        )
+    }
     var selectedLang by remember { mutableStateOf("全部") }
-    var snapshotDate by remember { mutableStateOf<String?>(null) }
-    var loading by remember { mutableStateOf(true) }
+    var snapshotDate by remember { mutableStateOf(initialCached?.date) }
+    var lastEtag by remember { mutableStateOf(initialCached?.etag) }
+    var loading by remember { mutableStateOf(initialCached == null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var translateToZh by remember { mutableStateOf(prefs.translateToZh) }
     var activeBrowserRepo by remember { mutableStateOf<RepoItem?>(null) }
 
-    fun loadDaily(lang: String = selectedLang) {
+    fun loadDaily(lang: String = selectedLang, forceShowSpinner: Boolean = false) {
         scope.launch {
-            loading = true
+            if (forceShowSpinner || repos.isEmpty()) {
+                loading = true
+            }
             errorMsg = null
             try {
-                val resp = api.fetchDaily(language = if (lang == "全部") null else lang)
-                snapshotDate = resp.date
-                repos = resp.repos
-                if (lang == "全部") {
-                    languages = listOf("全部") + resp.languages
+                val etagToUse = if (lang == "全部") lastEtag else null
+                val resp = api.fetchDaily(
+                    language = if (lang == "全部") null else lang,
+                    ifNoneMatch = etagToUse,
+                    onRawResponse = { raw, etag ->
+                        if (lang == "全部") {
+                            localCache.saveDaily(raw, etag)
+                        }
+                    }
+                )
+                if (resp != null) {
+                    snapshotDate = resp.date
+                    repos = resp.repos
+                    if (lang == "全部") {
+                        lastEtag = resp.etag
+                        languages = listOf("全部") + resp.languages
+                    }
                 }
             } catch (e: Exception) {
-                errorMsg = e.message ?: "无法连接到数据服务"
+                if (repos.isEmpty()) {
+                    errorMsg = e.message ?: "无法连接到数据服务"
+                }
             } finally {
                 loading = false
             }
@@ -150,12 +178,12 @@ fun StarRadarMainScreen() {
 
     LaunchedEffect(Unit) { loadDaily("全部") }
 
-    // Full-screen in-app WebView browser when a repo is selected
+    // Full-screen in-app cloud-cached reader & WebView browser
     val browsing = activeBrowserRepo
     if (browsing != null) {
         InAppBrowserScreen(
-            title = browsing.fullName,
-            initialUrl = browsing.url,
+            repo = browsing,
+            initialUseChinese = translateToZh,
             api = api,
             onClose = { activeBrowserRepo = null }
         )
