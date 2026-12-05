@@ -1,0 +1,662 @@
+package top.boya.starradar
+
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import top.boya.starradar.data.AppPrefs
+import top.boya.starradar.data.OtaInstallResult
+import top.boya.starradar.data.OtaReleaseInfo
+import top.boya.starradar.data.OtaUpdateManager
+import top.boya.starradar.data.RadarApiClient
+import top.boya.starradar.data.RepoItem
+import top.boya.starradar.notify.NotificationHelper
+import top.boya.starradar.ui.InAppBrowserScreen
+import top.boya.starradar.worker.DailyCheckScheduler
+
+class MainActivity : ComponentActivity() {
+    private val notifPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        setContent {
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = Color(0xFFF59E0B),
+                    secondary = Color(0xFF38BDF8),
+                    background = Color(0xFF0B1120),
+                    surface = Color(0xFF111827)
+                )
+            ) {
+                StarRadarMainScreen()
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun StarRadarMainScreen() {
+    val context = LocalContext.current
+    val prefs = remember { AppPrefs(context) }
+    val api = remember { RadarApiClient() }
+    val otaManager = remember { OtaUpdateManager(context) }
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+
+    var currentTab by remember { mutableIntStateOf(0) }
+    var repos by remember { mutableStateOf<List<RepoItem>>(emptyList()) }
+    var languages by remember { mutableStateOf<List<String>>(emptyList()) }
+    var selectedLang by remember { mutableStateOf("全部") }
+    var snapshotDate by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var translateToZh by remember { mutableStateOf(prefs.translateToZh) }
+    var activeBrowserRepo by remember { mutableStateOf<RepoItem?>(null) }
+
+    fun loadDaily(lang: String = selectedLang) {
+        scope.launch {
+            loading = true
+            errorMsg = null
+            try {
+                val resp = api.fetchDaily(language = if (lang == "全部") null else lang)
+                snapshotDate = resp.date
+                repos = resp.repos
+                if (lang == "全部") {
+                    languages = listOf("全部") + resp.languages
+                }
+            } catch (e: Exception) {
+                errorMsg = e.message ?: "无法连接到数据服务"
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) { loadDaily("全部") }
+
+    // Full-screen in-app WebView browser when a repo is selected
+    val browsing = activeBrowserRepo
+    if (browsing != null) {
+        InAppBrowserScreen(
+            title = browsing.fullName,
+            initialUrl = browsing.url,
+            api = api,
+            onClose = { activeBrowserRepo = null }
+        )
+        return
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = if (currentTab == 0) "GitHub 今日飙升榜" else "推送与安全设置",
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (currentTab == 0 && snapshotDate != null) {
+                            Text(
+                                text = "快照：$snapshotDate · 共 ${repos.size} 项",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                },
+                actions = {
+                    if (currentTab == 0) {
+                        FilterChip(
+                            selected = translateToZh,
+                            onClick = {
+                                translateToZh = !translateToZh
+                                prefs.translateToZh = translateToZh
+                            },
+                            label = { Text(if (translateToZh) "中文" else "原文") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.Translate,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        )
+                        IconButton(onClick = { loadDaily(selectedLang) }) {
+                            Icon(Icons.Default.Refresh, contentDescription = "刷新")
+                        }
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = currentTab == 0,
+                    onClick = { currentTab = 0 },
+                    icon = { Icon(Icons.Default.Star, contentDescription = null) },
+                    label = { Text("飙升榜") }
+                )
+                NavigationBarItem(
+                    selected = currentTab == 1,
+                    onClick = { currentTab = 1 },
+                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                    label = { Text("设置") }
+                )
+            }
+        }
+    ) { padding ->
+        if (currentTab == 0) {
+            LeaderboardView(
+                modifier = Modifier.padding(padding),
+                repos = repos,
+                languages = languages,
+                selectedLang = selectedLang,
+                useChinese = translateToZh,
+                loading = loading,
+                errorMsg = errorMsg,
+                onSelectLang = { lang ->
+                    selectedLang = lang
+                    loadDaily(lang)
+                },
+                onRetry = { loadDaily(selectedLang) },
+                onOpenRepo = { repo -> activeBrowserRepo = repo }
+            )
+        } else {
+            SettingsView(
+                modifier = Modifier.padding(padding),
+                prefs = prefs,
+                api = api,
+                otaManager = otaManager,
+                translateToZh = translateToZh,
+                onTranslateToggle = {
+                    translateToZh = it
+                    prefs.translateToZh = it
+                },
+                onNotifyMessage = { msg -> scope.launch { snackbar.showSnackbar(msg) } }
+            )
+        }
+    }
+}
+
+@Composable
+private fun LeaderboardView(
+    modifier: Modifier,
+    repos: List<RepoItem>,
+    languages: List<String>,
+    selectedLang: String,
+    useChinese: Boolean,
+    loading: Boolean,
+    errorMsg: String?,
+    onSelectLang: (String) -> Unit,
+    onRetry: () -> Unit,
+    onOpenRepo: (RepoItem) -> Unit
+) {
+    Column(modifier = modifier.fillMaxSize()) {
+        if (languages.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                languages.forEach { lang ->
+                    FilterChip(
+                        selected = lang == selectedLang,
+                        onClick = { onSelectLang(lang) },
+                        label = { Text(lang) }
+                    )
+                }
+            }
+        }
+
+        when {
+            loading -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            }
+            errorMsg != null -> {
+                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(errorMsg, color = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = onRetry) { Text("重试") }
+                    }
+                }
+            }
+            repos.isEmpty() -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("暂无数据，请稍后刷新重试")
+                }
+            }
+            else -> {
+                LazyColumn(
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(repos, key = { it.fullName }) { repo ->
+                        RepoCard(
+                            repo = repo,
+                            useChinese = useChinese,
+                            onClick = { onOpenRepo(repo) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RepoCard(repo: RepoItem, useChinese: Boolean, onClick: () -> Unit) {
+    val badgeColor = when (repo.rank) {
+        1 -> Color(0xFFF59E0B)
+        2 -> Color(0xFF94A3B8)
+        3 -> Color(0xFFD97706)
+        else -> Color(0xFF334155)
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = badgeColor,
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text(
+                        text = "#${repo.rank}",
+                        color = Color.Black,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = repo.fullName,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .background(Color(0xFF1E3A2F), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "+${repo.starsToday} ★",
+                        color = Color(0xFF34D399),
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+
+            val shownDesc = repo.displayDescription(useChinese)
+            if (shownDesc.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = shownDesc,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = repo.language,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+                Text(
+                    text = "总计 ★ ${repo.totalStars}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Fork ${repo.forks}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsView(
+    modifier: Modifier,
+    prefs: AppPrefs,
+    api: RadarApiClient,
+    otaManager: OtaUpdateManager,
+    translateToZh: Boolean,
+    onTranslateToggle: (Boolean) -> Unit,
+    onNotifyMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var pushEnabled by remember { mutableStateOf(prefs.pushEnabled) }
+    var pushHour by remember { mutableStateOf(prefs.pushHour.toString()) }
+
+    var otaChecking by remember { mutableStateOf(false) }
+    var otaDownloading by remember { mutableStateOf(false) }
+    var otaProgress by remember { mutableFloatStateOf(0f) }
+    var otaStatusText by remember { mutableStateOf("当前版本：v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})") }
+    var availableRelease by remember { mutableStateOf<OtaReleaseInfo?>(null) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Text("项目简介自动翻译中文", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "榜单与推送通知优先显示中文简介（可在首页随时切换）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = translateToZh,
+                onCheckedChange = onTranslateToggle
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Text("每日定时推送通知", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "后台自动检查今日新榜单并弹出通知",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = pushEnabled,
+                onCheckedChange = { pushEnabled = it }
+            )
+        }
+
+        OutlinedTextField(
+            value = pushHour,
+            onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) pushHour = it },
+            label = { Text("每日推送小时（0-23，建议 9）") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Button(
+            onClick = {
+                prefs.pushEnabled = pushEnabled
+                val hour = pushHour.toIntOrNull()?.coerceIn(0, 23) ?: 9
+                prefs.pushHour = hour
+                if (pushEnabled) {
+                    DailyCheckScheduler.schedule(context, hour, 0)
+                    onNotifyMessage("已保存，将在每天 ${"%02d".format(hour)}:00 检查并推送")
+                } else {
+                    DailyCheckScheduler.cancel(context)
+                    onNotifyMessage("已保存（已关闭每日推送）")
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("保存推送设置")
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        try {
+                            onNotifyMessage(api.checkHealth())
+                        } catch (e: Exception) {
+                            onNotifyMessage(e.message ?: "连接异常")
+                        }
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("测试安全连接")
+            }
+
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        try {
+                            val summary = api.fetchLatestSummary()
+                            if (!summary.hasData) {
+                                onNotifyMessage("暂无可推送的数据")
+                            } else {
+                                val ok = NotificationHelper.showDigestNotification(context, summary)
+                                onNotifyMessage(if (ok) "已发送测试通知" else "请先授予通知权限")
+                            }
+                        } catch (e: Exception) {
+                            onNotifyMessage(e.message ?: "拉取失败")
+                        }
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Default.Notifications, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("测试推送")
+            }
+        }
+
+        OutlinedButton(
+            onClick = {
+                scope.launch {
+                    try {
+                        onNotifyMessage(api.triggerRemoteRefresh())
+                    } catch (e: Exception) {
+                        onNotifyMessage(e.message ?: "同步失败")
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("立即同步云端最新榜单")
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("应用更新（三平台并发测速）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                }
+                Text(
+                    text = otaStatusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (otaDownloading) {
+                    LinearProgressIndicator(
+                        progress = { otaProgress },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                val rel = availableRelease
+                if (rel != null) {
+                    Button(
+                        enabled = !otaDownloading,
+                        onClick = {
+                            scope.launch {
+                                otaDownloading = true
+                                otaProgress = 0f
+                                val res = otaManager.downloadFastestApk(
+                                    release = rel,
+                                    onStatus = { otaStatusText = it },
+                                    onProgress = { otaProgress = it }
+                                )
+                                otaDownloading = false
+                                res.onSuccess { file ->
+                                    val installRes = otaManager.installApk(file)
+                                    otaStatusText = if (installRes == OtaInstallResult.PERMISSION_REQUIRED) {
+                                        "请允许安装未知应用权限后再次点击更新"
+                                    } else {
+                                        "下载并校验完成，正在调起安装器"
+                                    }
+                                }.onFailure { err ->
+                                    otaStatusText = "下载失败：${err.message}"
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("下载并安装 v${rel.versionName}")
+                    }
+                } else {
+                    OutlinedButton(
+                        enabled = !otaChecking,
+                        onClick = {
+                            scope.launch {
+                                otaChecking = true
+                                otaStatusText = "正在检测最新版本..."
+                                val res = otaManager.checkLatestRelease()
+                                otaChecking = false
+                                res.onSuccess { check ->
+                                    if (check.hasUpdate) {
+                                        availableRelease = check.release
+                                        otaStatusText = "发现新版本 v${check.release.versionName}：${check.release.releaseNotes}"
+                                    } else {
+                                        otaStatusText = "已是最新版本 v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})"
+                                    }
+                                }.onFailure {
+                                    otaStatusText = "检测更新失败，请稍后重试"
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (otaChecking) "检测中..." else "检查应用更新")
+                    }
+                }
+            }
+        }
+
+        OutlinedButton(
+            onClick = {
+                val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                context.startActivity(intent)
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("打开电池优化设置（提升国产机定时推送稳定性）")
+        }
+    }
+}

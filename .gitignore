@@ -1,0 +1,38 @@
+# Local handoff docs (local-only)
+HANDOFF.md
+AI_HANDOFF.md
+
+# Secrets & local-only configs
+.env
+*.env
+deploy/deploy.local.env
+android/secrets.properties
+android/keystore.properties
+*.key
+*.pem
+*.jks
+*.keystore
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+server/data/*.db
+server/data/*.db-shm
+server/data/*.db-wal
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+android/*.iml
+*.apk
+*.aab
+releases/
+
+# OS
+.DS_Store
+Thumbs.db
