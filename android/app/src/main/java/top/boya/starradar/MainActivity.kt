@@ -35,7 +35,9 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -141,6 +143,12 @@ fun StarRadarMainScreen() {
     var translateToZh by remember { mutableStateOf(prefs.translateToZh) }
     var activeBrowserRepo by remember { mutableStateOf<RepoItem?>(null) }
 
+    // Startup auto-update popup state
+    var startupUpdateRelease by remember { mutableStateOf<OtaReleaseInfo?>(null) }
+    var startupOtaDownloading by remember { mutableStateOf(false) }
+    var startupOtaProgress by remember { mutableFloatStateOf(0f) }
+    var startupOtaStatus by remember { mutableStateOf("") }
+
     fun loadDaily(lang: String = selectedLang, forceShowSpinner: Boolean = false) {
         scope.launch {
             if (forceShowSpinner || repos.isEmpty()) {
@@ -176,7 +184,88 @@ fun StarRadarMainScreen() {
         }
     }
 
-    LaunchedEffect(Unit) { loadDaily("全部") }
+    LaunchedEffect(Unit) {
+        loadDaily("全部")
+        // Silently check for newer version on startup and proactively prompt user
+        otaManager.checkLatestRelease().onSuccess { check ->
+            if (check.hasUpdate) {
+                startupUpdateRelease = check.release
+                startupOtaStatus = ""
+            }
+        }
+    }
+
+    val pendingUpdate = startupUpdateRelease
+    if (pendingUpdate != null) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!startupOtaDownloading) startupUpdateRelease = null
+            },
+            title = {
+                Text(
+                    text = "发现新版本 v${pendingUpdate.versionName}",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = pendingUpdate.releaseNotes.ifBlank { "包含性能优化与体验改进，建议立即更新。" },
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    if (startupOtaStatus.isNotBlank()) {
+                        Text(
+                            text = startupOtaStatus,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                    if (startupOtaDownloading) {
+                        LinearProgressIndicator(
+                            progress = { startupOtaProgress },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !startupOtaDownloading,
+                    onClick = {
+                        scope.launch {
+                            startupOtaDownloading = true
+                            startupOtaProgress = 0f
+                            val res = otaManager.downloadFastestApk(
+                                release = pendingUpdate,
+                                onStatus = { startupOtaStatus = it },
+                                onProgress = { startupOtaProgress = it }
+                            )
+                            startupOtaDownloading = false
+                            res.onSuccess { file ->
+                                val installRes = otaManager.installApk(file)
+                                if (installRes == OtaInstallResult.PERMISSION_REQUIRED) {
+                                    startupOtaStatus = "请授予安装未知应用权限后再次点击「立即更新」"
+                                } else {
+                                    startupUpdateRelease = null
+                                }
+                            }.onFailure { err ->
+                                startupOtaStatus = "下载失败：${err.message}"
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (startupOtaDownloading) "下载中..." else "立即更新")
+                }
+            },
+            dismissButton = {
+                if (!startupOtaDownloading) {
+                    TextButton(onClick = { startupUpdateRelease = null }) {
+                        Text("稍后再说")
+                    }
+                }
+            }
+        )
+    }
 
     // Full-screen in-app cloud-cached reader & WebView browser
     val browsing = activeBrowserRepo

@@ -156,4 +156,12 @@ if ($gcTok) {
     Write-Host "  -> GitCode Release $tag uploaded."
 }
 
+Write-Host "==> Syncing latest.json to oracle-1 download page (/var/www/radar/latest.json)..." -ForegroundColor Cyan
+try {
+    scp (Join-Path $otaDir "latest.json") "oracle-1:/var/www/radar/latest.json" | Out-Null
+    Write-Host "  -> oracle-1 download page manifest updated."
+} catch {
+    Write-Warning "Failed to sync latest.json to oracle-1: $($_.Exception.Message)"
+}
+
 Write-Host "==> All 3 platforms published! SHA-256: $sha256" -ForegroundColor Green

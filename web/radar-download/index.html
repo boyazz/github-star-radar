@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+  <title>GitHub Star Radar — 安卓官方极速下载</title>
+  <meta name="description" content="每天推送 GitHub Star 飙升最快的开源项目，内置浏览器与云端全文中文预译，三平台自动测速极速下载。" />
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: #111827;
+      --border: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --amber: #f59e0b;
+      --green: #34d399;
+      --sky: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(circle at 20% 0%, #172554 0%, var(--bg) 55%);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      display: flex;
+      justify-content: center;
+      padding: 24px 16px 48px;
+    }
+    .wrap { width: 100%; max-width: 460px; }
+    .hero {
+      text-align: center;
+      margin-bottom: 20px;
+    }
+    .logo {
+      width: 72px;
+      height: 72px;
+      margin: 0 auto 14px;
+      border-radius: 20px;
+      background: linear-gradient(135deg, #1e293b, #0f172a);
+      border: 1px solid #334155;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 12px 30px rgba(245, 158, 11, 0.18);
+    }
+    h1 {
+      margin: 0;
+      font-size: 24px;
+      letter-spacing: 0.2px;
+    }
+    .subtitle {
+      margin: 8px 0 0;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    .card {
+      background: rgba(17, 24, 39, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px;
+      margin-bottom: 14px;
+      backdrop-filter: blur(10px);
+    }
+    .meta-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 14px;
+    }
+    .badge {
+      background: rgba(245, 158, 11, 0.15);
+      color: var(--amber);
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 12px;
+    }
+    .status-box {
+      background: #0f172a;
+      border: 1px solid #1e293b;
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-size: 13px;
+      line-height: 1.5;
+      margin-bottom: 14px;
+      color: #e2e8f0;
+    }
+    .btn-primary {
+      width: 100%;
+      border: none;
+      border-radius: 12px;
+      padding: 14px 16px;
+      background: linear-gradient(135deg, #f59e0b, #d97706);
+      color: #0b1120;
+      font-size: 16px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform 0.12s ease, opacity 0.15s ease;
+    }
+    .btn-primary:active { transform: scale(0.98); }
+    .btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
+    .channels {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .ch-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: #0f172a;
+      border: 1px solid #1e293b;
+      text-decoration: none;
+      color: var(--text);
+      font-size: 13px;
+    }
+    .ch-item.best {
+      border-color: rgba(52, 211, 153, 0.6);
+      background: rgba(16, 185, 129, 0.08);
+    }
+    .ch-ms { font-family: ui-monospace, monospace; font-size: 12px; color: var(--muted); }
+    .ch-item.best .ch-ms { color: var(--green); font-weight: 700; }
+    .features {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.8;
+    }
+    .sha {
+      margin-top: 10px;
+      font-size: 11px;
+      color: #64748b;
+      word-break: break-all;
+      font-family: ui-monospace, monospace;
+    }
+    .wx-tip {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.9);
+      z-index: 99;
+      padding: 28px 22px;
+      text-align: right;
+      color: #fff;
+    }
+    .wx-tip .box {
+      display: inline-block;
+      text-align: left;
+      max-width: 300px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 14px;
+      padding: 16px;
+      line-height: 1.6;
+      font-size: 14px;
+    }
+  </style>
+</head>
+<body>
+  <div id="wxTip" class="wx-tip">
+    <div class="box">
+      <strong>提示：检测到微信 / QQ 内置浏览器</strong><br />
+      请点击右上角 <strong>「···」</strong>，选择 <strong>「在浏览器中打开」</strong>，页面将自动完成三平台测速并开始下载安装包。
+    </div>
+  </div>
+
+  <main class="wrap">
+    <header class="hero">
+      <div class="logo" aria-hidden="true">
+        <svg width="42" height="42" viewBox="0 0 108 108">
+          <path fill="#F59E0B" d="M54,18L63.5,40.5L88,42.8L69.5,58.8L75,83L54,70.2L33,83L38.5,58.8L20,42.8L44.5,40.5Z" />
+        </svg>
+      </div>
+      <h1>GitHub Star Radar</h1>
+      <p class="subtitle">每日 GitHub Star 飙升榜 · 云端全文中文预译 · 全 App 内秒开浏览</p>
+    </header>
+
+    <section class="card">
+      <div class="meta-row">
+        <span id="verBadge" class="badge">加载版本中...</span>
+        <span id="sizeText">Android 8.0+</span>
+      </div>
+      <div id="statusBox" class="status-box">正在并发测试三平台下载通道速度...</div>
+      <button id="downloadBtn" class="btn-primary" disabled>测速中，请稍候...</button>
+      <div id="channels" class="channels"></div>
+      <div id="shaText" class="sha"></div>
+    </section>
+
+    <section class="card">
+      <ul class="features">
+        <li>云端每日定时抓取 24 小时 Star 飙升最快开源项目</li>
+        <li>冷启动本地缓存秒开，项目 README 云端预抓取并完成全文中文预译</li>
+        <li>全链路 HTTPS + AES-256-GCM 加固，内置浏览器不跳转外部应用</li>
+        <li>支持无谷歌框架每日通知推送与三平台并发测速在线升级</li>
+      </ul>
+    </section>
+  </main>
+
+  <script>
+    (async function () {
+      const ua = navigator.userAgent || "";
+      if (/MicroMessenger|QQ\//i.test(ua)) {
+        document.getElementById("wxTip").style.display = "block";
+        return;
+      }
+
+      const OWNER = "boyazz";
+      const REPO = "github-star-radar";
+      const statusBox = document.getElementById("statusBox");
+      const downloadBtn = document.getElementById("downloadBtn");
+      const channelsEl = document.getElementById("channels");
+      const verBadge = document.getElementById("verBadge");
+      const sizeText = document.getElementById("sizeText");
+      const shaText = document.getElementById("shaText");
+
+      async function loadManifest() {
+        const sources = [
+          "/radar/latest.json?t=" + Date.now(),
+          `https://ghfast.top/https://raw.githubusercontent.com/${OWNER}/${REPO}/main/ota/latest.json`,
+          `https://raw.githubusercontent.com/${OWNER}/${REPO}/main/ota/latest.json`
+        ];
+        for (const u of sources) {
+          try {
+            const r = await fetch(u, { cache: "no-store" });
+            if (r.ok) return await r.json();
+          } catch (_) {}
+        }
+        throw new Error("无法获取最新版本信息");
+      }
+
+      function probeHost(url, timeoutMs = 3500) {
+        return new Promise((resolve) => {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => {
+            ctrl.abort();
+            resolve(null);
+          }, timeoutMs);
+          const t0 = performance.now();
+          fetch(url + (url.includes("?") ? "&" : "?") + "_p=" + Math.random(), {
+            mode: "no-cors",
+            cache: "no-store",
+            signal: ctrl.signal
+          })
+            .then(() => {
+              clearTimeout(timer);
+              resolve(Math.max(1, Math.round(performance.now() - t0)));
+            })
+            .catch(() => {
+              clearTimeout(timer);
+              resolve(null);
+            });
+        });
+      }
+
+      function triggerDownload(url) {
+        const a = document.createElement("a");
+        a.href = url;
+        a.rel = "noopener";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+
+      try {
+        const meta = await loadManifest();
+        const tag = "v" + meta.versionName;
+        const file = meta.apkFileName || `GitHubStarRadar-${tag}.apk`;
+        const mb = meta.fileSizeBytes ? (meta.fileSizeBytes / 1048576).toFixed(2) + " MB" : "Android 8.0+";
+
+        verBadge.textContent = `${tag} (Build ${meta.versionCode})`;
+        sizeText.textContent = `${mb} · Android 8.0+`;
+        if (meta.sha256) shaText.textContent = "SHA-256: " + meta.sha256;
+
+        const mirrors = [
+          {
+            name: "Gitee 国内通道",
+            probe: `https://gitee.com/${OWNER}/${REPO}/raw/main/ota/latest.json`,
+            download: `https://gitee.com/${OWNER}/${REPO}/releases/download/${tag}/${file}`
+          },
+          {
+            name: "GitCode 国内通道",
+            probe: `https://raw.gitcode.com/${OWNER}/${REPO}/raw/main/ota/latest.json`,
+            download: `https://gitcode.com/${OWNER}/${REPO}/releases/download/${tag}/${file}`
+          },
+          {
+            name: "GitHub 加速通道",
+            probe: `https://ghfast.top/https://raw.githubusercontent.com/${OWNER}/${REPO}/main/ota/latest.json`,
+            download: `https://ghfast.top/https://github.com/${OWNER}/${REPO}/releases/download/${tag}/${file}`
+          },
+          {
+            name: "GitHub 官方直连",
+            probe: `https://raw.githubusercontent.com/${OWNER}/${REPO}/main/ota/latest.json`,
+            download: `https://github.com/${OWNER}/${REPO}/releases/download/${tag}/${file}`
+          }
+        ];
+
+        const results = await Promise.all(
+          mirrors.map(async (m) => ({ ...m, ms: await probeHost(m.probe) }))
+        );
+        results.sort((a, b) => (a.ms ?? 99999) - (b.ms ?? 99999));
+
+        const fastest = results.find((r) => r.ms !== null) || results[0];
+
+        channelsEl.innerHTML = "";
+        results.forEach((r) => {
+          const a = document.createElement("a");
+          a.className = "ch-item" + (r === fastest ? " best" : "");
+          a.href = r.download;
+          a.innerHTML = `<span>${r === fastest ? "⚡ " : ""}${r.name}</span><span class="ch-ms">${r.ms !== null ? r.ms + " ms" : "超时"}</span>`;
+          channelsEl.appendChild(a);
+        });
+
+        downloadBtn.disabled = false;
+        downloadBtn.textContent = `立即下载 ${tag}（${fastest.name}）`;
+        downloadBtn.onclick = () => triggerDownload(fastest.download);
+
+        statusBox.innerHTML = `测速完成！已自动选定最快通道 <strong>${fastest.name}</strong>${fastest.ms ? `（${fastest.ms} ms）` : ""}，正在自动开始下载...`;
+        setTimeout(() => triggerDownload(fastest.download), 600);
+      } catch (err) {
+        statusBox.textContent = "获取版本信息失败，请刷新页面重试。";
+        downloadBtn.textContent = "刷新重试";
+        downloadBtn.disabled = false;
+        downloadBtn.onclick = () => location.reload();
+      }
+    })();
+  </script>
+</body>
+</html>
