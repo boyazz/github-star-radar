@@ -63,24 +63,50 @@ def _translate_google_post(text: str, client: httpx.Client) -> str:
     return ""
 
 
-def _translate_bing_edge(text: str, client: httpx.Client) -> str:
-    """Fallback translator via Microsoft Edge Translate auth token."""
-    tok_resp = client.get("https://edge.microsoft.com/translate/auth")
-    tok_resp.raise_for_status()
-    token = tok_resp.text.strip()
-    resp = client.post(
-        "https://api-edge.cognitive.microsofttranslator.com/translate",
-        params={"from": "", "to": "zh-Hans", "api-version": "3.0"},
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-        json=[{"Text": text[:4500]}],
-    )
-    resp.raise_for_status()
-    data = resp.json()
-    return data[0]["translations"][0]["text"].strip()
+def _translate_mymemory(text: str, client: httpx.Client) -> str:
+    """Reliable free fallback translator via MyMemory API (500-char safe slices)."""
+    lines = text.splitlines()
+    out_lines: list[str] = []
+    buf: list[str] = []
+    buf_len = 0
+
+    def _flush_mm() -> None:
+        nonlocal buf, buf_len
+        if not buf:
+            return
+        chunk = "\n".join(buf)
+        resp = client.get(
+            "https://api.mymemory.translated.net/get",
+            params={"q": chunk[:480], "langpair": "en|zh-CN"},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        tr = (data.get("responseData") or {}).get("translatedText") or ""
+        if tr and "MYMEMORY WARNING" not in tr.upper():
+            out_lines.append(tr.strip())
+        else:
+            out_lines.append(chunk)
+        time.sleep(0.15)
+        buf = []
+        buf_len = 0
+
+    for ln in lines:
+        if len(ln) > 450:
+            _flush_mm()
+            buf = [ln[:450]]
+            buf_len = len(buf[0])
+            _flush_mm()
+            continue
+        if buf_len + len(ln) + 1 > 450:
+            _flush_mm()
+        buf.append(ln)
+        buf_len += len(ln) + 1
+    _flush_mm()
+    return "\n".join(out_lines).strip()
 
 
 def translate_to_zh(text: str, client: httpx.Client | None = None) -> str:
-    """Translate text into Simplified Chinese with Google POST + Bing Edge fallback."""
+    """Translate text into Simplified Chinese with Google POST + MyMemory fallback."""
     cleaned = (text or "").strip()
     if not cleaned:
         return ""
@@ -95,9 +121,9 @@ def translate_to_zh(text: str, client: httpx.Client | None = None) -> str:
         except Exception as g_err:
             LOGGER.warning("Google translate fallback (%s)", g_err)
         try:
-            return _translate_bing_edge(cleaned, c)
-        except Exception as b_err:
-            LOGGER.warning("Bing translate skipped (%s)", b_err)
+            return _translate_mymemory(cleaned, c)
+        except Exception as m_err:
+            LOGGER.warning("MyMemory translate skipped (%s)", m_err)
             return ""
 
     if client is not None:
