@@ -1,10 +1,10 @@
 {
-    "versionCode":  4,
-    "versionName":  "1.2.1",
-    "apkFileName":  "GitHubStarRadar-v1.2.1.apk",
-    "sha256":  "3d098502d1566d4f04a59df875c7c49af2335783d83958184b1f063aef599870",
+    "versionCode":  5,
+    "versionName":  "1.2.2",
+    "apkFileName":  "GitHubStarRadar-v1.2.2.apk",
+    "sha256":  "a17cdf7191f68cd3b9d8b1669dcf4e2c26a72dfecddfeacca1a0cd65b25237de",
     "fileSizeBytes":  1506414,
-    "releaseNotes":  "v1.2.1: 启动自动检测新版本并主动弹出更新提示弹窗（内置测速与进度条一键升级）；上线 dl.bphone.boya666.top/radar 推广下载页",
-    "publishedAt":  "2026-12-05 16:59:03",
+    "releaseNotes":  "v1.2.2: 内置推荐下载链接与推广文案，首页顶栏与设置页均支持一键复制文案与调用系统分享推广到微信/QQ/其他 App",
+    "publishedAt":  "2026-12-05 17:05:24",
     "mandatory":  false
 }
