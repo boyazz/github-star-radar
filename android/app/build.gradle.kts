@@ -10,8 +10,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersionCode = 4
-val appVersionName = "1.2.1"
+val appVersionCode = 5
+val appVersionName = "1.2.2"
 
 val endpointsGenDir = layout.buildDirectory.dir("generated/source/endpoints")
 
@@ -144,6 +144,7 @@ val generateEncryptedEndpoints by tasks.registering {
         val apiKey = (secretsProps.getProperty("RADAR_API_KEY") ?: System.getenv("RADAR_API_KEY") ?: "").trim()
         val owner = (secretsProps.getProperty("OTA_OWNER") ?: "boyazz").trim()
         val repo = (secretsProps.getProperty("OTA_REPO") ?: "github-star-radar").trim()
+        val promoUrl = (secretsProps.getProperty("PROMO_DOWNLOAD_URL") ?: "").trim()
 
         val manifestUrls = listOf(
             "${h2}gitee.com/$owner/$repo/raw/main/ota/latest.json",
@@ -185,6 +186,7 @@ val generateEncryptedEndpoints by tasks.registering {
 
                 val apiBaseUrl: String by lazy { dec(byteArrayOf(${enc(baseUrl)})) }
                 val apiKey: String by lazy { dec(byteArrayOf(${enc(apiKey)})) }
+                val promoDownloadUrl: String by lazy { dec(byteArrayOf(${enc(promoUrl)})) }
 
                 val pathHealth: String by lazy { dec(byteArrayOf(${enc("/api/health")})) }
                 val pathDaily: String by lazy { dec(byteArrayOf(${enc("/api/daily")})) }

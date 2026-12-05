@@ -1,6 +1,9 @@
 package top.boya.starradar
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -29,9 +32,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Translate
@@ -84,6 +89,7 @@ import top.boya.starradar.data.OtaUpdateManager
 import top.boya.starradar.data.RadarApiClient
 import top.boya.starradar.data.RepoItem
 import top.boya.starradar.notify.NotificationHelper
+import top.boya.starradar.security.EndpointVault
 import top.boya.starradar.ui.InAppBrowserScreen
 import top.boya.starradar.worker.DailyCheckScheduler
 
@@ -148,6 +154,12 @@ fun StarRadarMainScreen() {
     var startupOtaDownloading by remember { mutableStateOf(false) }
     var startupOtaProgress by remember { mutableFloatStateOf(0f) }
     var startupOtaStatus by remember { mutableStateOf("") }
+    var showShareDialog by remember { mutableStateOf(false) }
+
+    val promoUrl = remember { EndpointVault.promoDownloadUrl }
+    val promoText = remember(promoUrl) {
+        buildPromoShareText(promoUrl)
+    }
 
     fun loadDaily(lang: String = selectedLang, forceShowSpinner: Boolean = false) {
         scope.launch {
@@ -267,6 +279,54 @@ fun StarRadarMainScreen() {
         )
     }
 
+    if (showShareDialog) {
+        AlertDialog(
+            onDismissRequest = { showShareDialog = false },
+            title = { Text("推荐给好友", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        color = Color(0xFF0F172A),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = promoText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        shareTextToOtherApps(context, promoText)
+                        showShareDialog = false
+                    }
+                ) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("分享到其他 App")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = {
+                        copyTextToClipboard(context, promoText)
+                        showShareDialog = false
+                        scope.launch { snackbar.showSnackbar("已复制推广文案与下载链接") }
+                    }
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("一键复制")
+                }
+            }
+        )
+    }
+
     // Full-screen in-app cloud-cached reader & WebView browser
     val browsing = activeBrowserRepo
     if (browsing != null) {
@@ -315,6 +375,9 @@ fun StarRadarMainScreen() {
                                 )
                             }
                         )
+                        IconButton(onClick = { showShareDialog = true }) {
+                            Icon(Icons.Default.Share, contentDescription = "分享推广")
+                        }
                         IconButton(onClick = { loadDaily(selectedLang) }) {
                             Icon(Icons.Default.Refresh, contentDescription = "刷新")
                         }
@@ -687,6 +750,56 @@ private fun SettingsView(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             modifier = Modifier.fillMaxWidth()
         ) {
+            val sharePromoText = remember { buildPromoShareText(EndpointVault.promoDownloadUrl) }
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Share, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("推荐与推广分享", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                }
+                Surface(
+                    color = Color(0xFF0F172A),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = sharePromoText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            copyTextToClipboard(context, sharePromoText)
+                            onNotifyMessage("已复制推广文案与下载链接")
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("一键复制")
+                    }
+                    Button(
+                        onClick = { shareTextToOtherApps(context, sharePromoText) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("分享到其他 App")
+                    }
+                }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Column(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -776,4 +889,24 @@ private fun SettingsView(
             Text("打开电池优化设置（提升国产机定时推送稳定性）")
         }
     }
+}
+
+private fun buildPromoShareText(downloadUrl: String): String {
+    val linkLine = if (downloadUrl.isNotBlank()) "\n官方极速下载（自动测速最快线路）：$downloadUrl" else ""
+    return "推荐一个超好用的开源雷达 App「GitHub Star Radar」！\n" +
+        "每天自动推送 GitHub 24 小时 Star 飙升最快的宝藏项目，支持云端全文中文预译、冷启动秒开、内置浏览器直看项目，无需谷歌框架也能定时提醒。$linkLine"
+}
+
+private fun copyTextToClipboard(context: Context, text: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    cm.setPrimaryClip(ClipData.newPlainText("GitHub Star Radar 推广文案", text))
+}
+
+private fun shareTextToOtherApps(context: Context, text: String) {
+    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, "推荐：GitHub Star Radar 每日开源飙升榜")
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    context.startActivity(Intent.createChooser(sendIntent, "分享 GitHub Star Radar 到"))
 }
