@@ -1,10 +1,10 @@
 {
-    "versionCode":  2,
-    "versionName":  "1.1.0",
-    "apkFileName":  "GitHubStarRadar-v1.1.0.apk",
-    "sha256":  "7e2369538a3b53dfca0153c672ee3086e4312e6bcea219a03b58f5ec9511a3b6",
+    "versionCode":  3,
+    "versionName":  "1.2.0",
+    "apkFileName":  "GitHubStarRadar-v1.2.0.apk",
+    "sha256":  "f3def11fd31e77f36768896d4f337f930953c17cd2f3db6eb7a8848ec41794d9",
     "fileSizeBytes":  1486646,
-    "releaseNotes":  "v1.1.0: 全链路 HTTPS 加密通信、隐藏服务器地址、内置 WebView 浏览器与页面中文翻译、AES-256-GCM + R8 安全加固、三平台并发测速 OTA 更新",
-    "publishedAt":  "2026-12-05 15:57:15",
+    "releaseNotes":  "v1.2.0: 云主机内存缓存 + ETag 304 零流量校验、App 冷启动本地缓存秒开、云端预抓取与完整中文预译项目 README（点击即秒开，无需等待实时翻译）",
+    "publishedAt":  "2026-12-05 16:36:28",
     "mandatory":  false
 }
