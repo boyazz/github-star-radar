@@ -1,10 +1,10 @@
 {
-    "versionCode":  3,
-    "versionName":  "1.2.0",
-    "apkFileName":  "GitHubStarRadar-v1.2.0.apk",
-    "sha256":  "f3def11fd31e77f36768896d4f337f930953c17cd2f3db6eb7a8848ec41794d9",
-    "fileSizeBytes":  1486646,
-    "releaseNotes":  "v1.2.0: 云主机内存缓存 + ETag 304 零流量校验、App 冷启动本地缓存秒开、云端预抓取与完整中文预译项目 README（点击即秒开，无需等待实时翻译）",
-    "publishedAt":  "2026-12-05 16:36:28",
+    "versionCode":  4,
+    "versionName":  "1.2.1",
+    "apkFileName":  "GitHubStarRadar-v1.2.1.apk",
+    "sha256":  "3d098502d1566d4f04a59df875c7c49af2335783d83958184b1f063aef599870",
+    "fileSizeBytes":  1506414,
+    "releaseNotes":  "v1.2.1: 启动自动检测新版本并主动弹出更新提示弹窗（内置测速与进度条一键升级）；上线 dl.bphone.boya666.top/radar 推广下载页",
+    "publishedAt":  "2026-12-05 16:59:03",
     "mandatory":  false
 }
