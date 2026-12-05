@@ -105,8 +105,38 @@ def _translate_mymemory(text: str, client: httpx.Client) -> str:
     return "\n".join(out_lines).strip()
 
 
+def _translate_transmart_batch(texts: list[str], client: httpx.Client) -> list[str] | None:
+    """Native 1-to-1 JSON array neural translation via Tencent TranSmart."""
+    if not texts:
+        return []
+    try:
+        with httpx.Client(timeout=20.0, verify=False, headers=HEADERS) as tm_client:
+            resp = tm_client.post(
+                "https://transmart.qq.com/api/imt",
+                json={
+                    "header": {
+                        "fn": "auto_translation",
+                        "client_key": "browser-chrome-131.0.0-Linux-1",
+                    },
+                    "type": "plain",
+                    "model_category": "normal",
+                    "source": {"lang": "auto", "text_list": texts},
+                    "target": {"lang": "zh"},
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            if (data.get("header") or {}).get("ret_code") == "succ":
+                out = data.get("auto_translation")
+                if isinstance(out, list) and len(out) == len(texts):
+                    return [str(x or "").strip() for x in out]
+    except Exception as exc:
+        LOGGER.warning("TranSmart batch fallback (%s)", exc)
+    return None
+
+
 def translate_to_zh(text: str, client: httpx.Client | None = None) -> str:
-    """Translate text into Simplified Chinese with Google POST + MyMemory fallback."""
+    """Translate a single string into Simplified Chinese (TranSmart -> Google -> MyMemory)."""
     cleaned = (text or "").strip()
     if not cleaned:
         return ""
@@ -114,6 +144,9 @@ def translate_to_zh(text: str, client: httpx.Client | None = None) -> str:
         return cleaned
 
     def _do(c: httpx.Client) -> str:
+        tm = _translate_transmart_batch([cleaned[:1800]], c)
+        if tm and tm[0]:
+            return tm[0]
         try:
             res = _translate_google_post(cleaned, c)
             if res:
@@ -133,10 +166,9 @@ def translate_to_zh(text: str, client: httpx.Client | None = None) -> str:
 
 
 def _translate_batch_chunked(texts: list[str], client: httpx.Client) -> list[str]:
-    """Translate text segments in large 4000-char POST chunks (1-3 requests per README, zero 429 bursts)."""
+    """Translate text segments with 1-to-1 batch alignment (TranSmart primary, Google/MyMemory fallback)."""
     if not texts:
         return []
-    # Normalize internal newlines so each segment occupies exactly 1 line
     sanitized = [re.sub(r"\s*\n+\s*", " ", t).strip() for t in texts]
     results = list(texts)
     batch_indices: list[int] = []
@@ -147,18 +179,21 @@ def _translate_batch_chunked(texts: list[str], client: httpx.Client) -> list[str
         nonlocal batch_indices, batch_buf, batch_len
         if not batch_buf:
             return
-        joined = "\n".join(batch_buf)
-        translated = translate_to_zh(joined, client=client)
-        if translated:
-            lines = [ln.strip() for ln in translated.splitlines() if ln.strip()]
-            if len(lines) == len(batch_indices):
+        # 1. Primary: TranSmart native 1-to-1 JSON array batch
+        tm_out = _translate_transmart_batch(batch_buf, client)
+        if tm_out and len(tm_out) == len(batch_indices):
+            for idx, tr in zip(batch_indices, tm_out):
+                if tr:
+                    results[idx] = tr
+        else:
+            # 2. Fallback: newline-joined Google/MyMemory
+            joined = "\n".join(batch_buf)
+            translated = translate_to_zh(joined, client=client)
+            if translated:
+                lines = [ln.strip() for ln in translated.splitlines() if ln.strip()]
                 for idx, tr in zip(batch_indices, lines):
                     results[idx] = tr
-            else:
-                # Best-effort alignment if line count differs slightly
-                for idx, tr in zip(batch_indices, lines):
-                    results[idx] = tr
-        time.sleep(0.35)
+        time.sleep(0.15)
         batch_indices = []
         batch_buf = []
         batch_len = 0
@@ -166,11 +201,12 @@ def _translate_batch_chunked(texts: list[str], client: httpx.Client) -> list[str
     for i, seg in enumerate(sanitized):
         if not seg:
             continue
-        if batch_len + len(seg) + 1 > 3800 or len(batch_buf) >= 40:
+        clipped = seg[:1500]
+        if batch_len + len(clipped) > 3000 or len(batch_buf) >= 25:
             _flush()
         batch_indices.append(i)
-        batch_buf.append(seg)
-        batch_len += len(seg) + 1
+        batch_buf.append(clipped)
+        batch_len += len(clipped)
     _flush()
     return results
 
@@ -244,7 +280,10 @@ def _translate_html_to_zh(raw_body_html: str, client: httpx.Client) -> str:
             continue
         txt = str(node)
         stripped = txt.strip()
-        if len(stripped) < 10 or (" " not in stripped and len(stripped) < 20) or not _LATIN_RE.search(stripped) or _is_mostly_chinese(stripped):
+        if len(stripped) < 2 or not _LATIN_RE.search(stripped) or _is_mostly_chinese(stripped):
+            continue
+        # Skip pure URLs
+        if stripped.startswith(("http://", "https://")) and " " not in stripped:
             continue
         nodes.append(node)
         texts.append(stripped)

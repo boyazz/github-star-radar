@@ -119,20 +119,27 @@ def save_snapshot(
                 ),
             )
             if repo.get("readme_html") or repo.get("readme_zh_html"):
+                new_zh = repo.get("readme_zh_html") or ""
+                has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in new_zh)
                 conn.execute(
                     """
                     INSERT INTO repo_readmes (full_name, readme_html, readme_zh_html, updated_at)
                     VALUES (?, ?, ?, ?)
                     ON CONFLICT(full_name) DO UPDATE SET
                         readme_html = excluded.readme_html,
-                        readme_zh_html = excluded.readme_zh_html,
+                        readme_zh_html = CASE
+                            WHEN ? = 1 THEN excluded.readme_zh_html
+                            WHEN LENGTH(repo_readmes.readme_zh_html) > 0 THEN repo_readmes.readme_zh_html
+                            ELSE excluded.readme_zh_html
+                        END,
                         updated_at = excluded.updated_at
                     """,
                     (
                         repo["full_name"],
                         repo.get("readme_html") or "",
-                        repo.get("readme_zh_html") or "",
+                        new_zh,
                         now_iso,
+                        1 if has_cjk else 0,
                     ),
                 )
         conn.execute(
