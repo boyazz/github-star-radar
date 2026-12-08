@@ -63,6 +63,12 @@ def init_db() -> None:
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS search_cache (
+                query_key TEXT PRIMARY KEY,
+                payload_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS fetch_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 snapshot_date TEXT NOT NULL,
@@ -225,6 +231,51 @@ def get_repo_readme(full_name: str) -> dict[str, Any] | None:
             (full_name,),
         ).fetchone()
     return dict(row) if row else None
+
+
+def save_repo_readme(full_name: str, readme_html: str, readme_zh_html: str) -> None:
+    now_iso = datetime.now(TZ).isoformat(timespec="seconds")
+    has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in (readme_zh_html or ""))
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO repo_readmes (full_name, readme_html, readme_zh_html, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(full_name) DO UPDATE SET
+                readme_html = excluded.readme_html,
+                readme_zh_html = CASE
+                    WHEN ? = 1 THEN excluded.readme_zh_html
+                    WHEN LENGTH(repo_readmes.readme_zh_html) > 0 THEN repo_readmes.readme_zh_html
+                    ELSE excluded.readme_zh_html
+                END,
+                updated_at = excluded.updated_at
+            """,
+            (full_name, readme_html, readme_zh_html, now_iso, 1 if has_cjk else 0),
+        )
+
+
+def get_search_cache(query_key: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT query_key, payload_json, updated_at FROM search_cache WHERE query_key = ?",
+            (query_key,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def save_search_cache(query_key: str, payload_json: str) -> None:
+    now_iso = datetime.now(TZ).isoformat(timespec="seconds")
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO search_cache (query_key, payload_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(query_key) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                updated_at = excluded.updated_at
+            """,
+            (query_key, payload_json, now_iso),
+        )
 
 
 def get_last_fetch_info() -> dict[str, Any] | None:

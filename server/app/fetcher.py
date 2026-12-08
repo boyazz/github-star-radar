@@ -14,7 +14,7 @@ import markdown
 from bs4 import BeautifulSoup, NavigableString
 from dotenv import load_dotenv
 
-from .db import init_db, log_fetch_error, save_snapshot
+from .db import get_repo_readme, init_db, log_fetch_error, save_repo_readme, save_snapshot
 
 load_dotenv()
 
@@ -105,12 +105,29 @@ def _translate_mymemory(text: str, client: httpx.Client) -> str:
     return "\n".join(out_lines).strip()
 
 
+def _translate_youdao_mobile(text: str, client: httpx.Client) -> str:
+    """Fast, reliable Chinese translation via m.youdao.com (~250ms, preserves newlines)."""
+    resp = client.post(
+        "https://m.youdao.com/translate",
+        data={"inputtext": text[:3500], "type": "EN2ZH_CN"},
+    )
+    resp.raise_for_status()
+    m = re.search(r'<ul id="translateResult">\s*(.*?)\s*</ul>', resp.text, re.S)
+    if not m:
+        return ""
+    items = re.findall(r"<li>(.*?)</li>", m.group(1), re.S)
+    if not items:
+        return ""
+    soup = BeautifulSoup("\n".join(items), "lxml")
+    return soup.get_text("\n").strip()
+
+
 def _translate_transmart_batch(texts: list[str], client: httpx.Client) -> list[str] | None:
     """Native 1-to-1 JSON array neural translation via Tencent TranSmart."""
     if not texts:
         return []
     try:
-        with httpx.Client(timeout=20.0, verify=False, headers=HEADERS) as tm_client:
+        with httpx.Client(timeout=5.0, verify=False, headers=HEADERS) as tm_client:
             resp = tm_client.post(
                 "https://transmart.qq.com/api/imt",
                 json={
@@ -120,7 +137,7 @@ def _translate_transmart_batch(texts: list[str], client: httpx.Client) -> list[s
                     },
                     "type": "plain",
                     "model_category": "normal",
-                    "source": {"lang": "auto", "text_list": texts},
+                    "source": {"lang": "en", "text_list": texts},
                     "target": {"lang": "zh"},
                 },
             )
@@ -136,7 +153,7 @@ def _translate_transmart_batch(texts: list[str], client: httpx.Client) -> list[s
 
 
 def translate_to_zh(text: str, client: httpx.Client | None = None) -> str:
-    """Translate a single string into Simplified Chinese (TranSmart -> Google -> MyMemory)."""
+    """Translate a single string into Simplified Chinese (Youdao -> TranSmart -> Google -> MyMemory)."""
     cleaned = (text or "").strip()
     if not cleaned:
         return ""
@@ -144,6 +161,12 @@ def translate_to_zh(text: str, client: httpx.Client | None = None) -> str:
         return cleaned
 
     def _do(c: httpx.Client) -> str:
+        try:
+            yd = _translate_youdao_mobile(cleaned, c)
+            if yd:
+                return yd
+        except Exception as y_err:
+            LOGGER.warning("Youdao translate fallback (%s)", y_err)
         tm = _translate_transmart_batch([cleaned[:1800]], c)
         if tm and tm[0]:
             return tm[0]
@@ -161,12 +184,12 @@ def translate_to_zh(text: str, client: httpx.Client | None = None) -> str:
 
     if client is not None:
         return _do(client)
-    with httpx.Client(timeout=15.0, headers=HEADERS) as tmp_client:
+    with httpx.Client(timeout=10.0, headers=HEADERS) as tmp_client:
         return _do(tmp_client)
 
 
 def _translate_batch_chunked(texts: list[str], client: httpx.Client) -> list[str]:
-    """Translate text segments with 1-to-1 batch alignment (TranSmart primary, Google/MyMemory fallback)."""
+    """Translate text segments cleanly (Youdao mobile primary ~250ms, TranSmart/Google fallback)."""
     if not texts:
         return []
     sanitized = [re.sub(r"\s*\n+\s*", " ", t).strip() for t in texts]
@@ -179,21 +202,33 @@ def _translate_batch_chunked(texts: list[str], client: httpx.Client) -> list[str
         nonlocal batch_indices, batch_buf, batch_len
         if not batch_buf:
             return
-        # 1. Primary: TranSmart native 1-to-1 JSON array batch
-        tm_out = _translate_transmart_batch(batch_buf, client)
-        if tm_out and len(tm_out) == len(batch_indices):
-            for idx, tr in zip(batch_indices, tm_out):
-                if tr:
-                    results[idx] = tr
+        joined = "\n".join(batch_buf)
+        translated = ""
+        try:
+            translated = _translate_youdao_mobile(joined, client)
+        except Exception as y_err:
+            LOGGER.warning("Youdao batch fallback (%s)", y_err)
+
+        if translated:
+            lines = [ln.strip() for ln in translated.splitlines() if ln.strip()]
+            for idx, tr in zip(batch_indices, lines):
+                results[idx] = tr
         else:
-            # 2. Fallback: newline-joined Google/MyMemory
-            joined = "\n".join(batch_buf)
-            translated = translate_to_zh(joined, client=client)
-            if translated:
-                lines = [ln.strip() for ln in translated.splitlines() if ln.strip()]
-                for idx, tr in zip(batch_indices, lines):
-                    results[idx] = tr
-        time.sleep(0.15)
+            tm_out = _translate_transmart_batch(batch_buf, client)
+            if tm_out and len(tm_out) == len(batch_indices):
+                for idx, tr in zip(batch_indices, tm_out):
+                    if tr:
+                        results[idx] = tr
+            else:
+                try:
+                    g_out = _translate_google_post(joined, client)
+                    if g_out:
+                        lines = [ln.strip() for ln in g_out.splitlines() if ln.strip()]
+                        for idx, tr in zip(batch_indices, lines):
+                            results[idx] = tr
+                except Exception:
+                    pass
+        time.sleep(0.1)
         batch_indices = []
         batch_buf = []
         batch_len = 0
@@ -201,12 +236,12 @@ def _translate_batch_chunked(texts: list[str], client: httpx.Client) -> list[str
     for i, seg in enumerate(sanitized):
         if not seg:
             continue
-        clipped = seg[:1500]
-        if batch_len + len(clipped) > 3000 or len(batch_buf) >= 25:
+        clipped = seg[:1200]
+        if batch_len + len(clipped) + 1 > 2800 or len(batch_buf) >= 25:
             _flush()
         batch_indices.append(i)
         batch_buf.append(clipped)
-        batch_len += len(clipped)
+        batch_len += len(clipped) + 1
     _flush()
     return results
 
@@ -302,6 +337,99 @@ def _translate_html_to_zh(raw_body_html: str, client: httpx.Client) -> str:
 
     body = soup.body
     return body.decode_contents() if body else str(soup)
+
+
+def fetch_and_cache_single_readme(full_name: str, force: bool = False) -> dict[str, Any]:
+    """Fetch, render, translate to Chinese, and persist a single repo's README."""
+    clean_name = full_name.strip().strip("/")
+    if not force:
+        existing = get_repo_readme(clean_name)
+        if existing and existing.get("readme_html"):
+            return existing
+
+    md = markdown.Markdown(extensions=["fenced_code", "tables", "nl2br"])
+    with httpx.Client(timeout=15.0, headers=HEADERS) as client:
+        raw_md, branch = _fetch_raw_readme(clean_name, client)
+        if not raw_md:
+            return {
+                "full_name": clean_name,
+                "readme_html": "",
+                "readme_zh_html": "",
+                "updated_at": "",
+            }
+        body_html = md.convert(raw_md)
+        soup = BeautifulSoup(body_html, "lxml")
+        for bad in soup.find_all(["script", "iframe", "object", "embed"]):
+            bad.decompose()
+        _rewrite_relative_urls(soup, clean_name, branch)
+        clean_body = soup.body.decode_contents() if soup.body else str(soup)
+
+        zh_body = _translate_html_to_zh(clean_body, client=client)
+        en_wrapped = _wrap_mobile_html(clean_body)
+        zh_wrapped = _wrap_mobile_html(zh_body)
+        save_repo_readme(clean_name, en_wrapped, zh_wrapped)
+        return get_repo_readme(clean_name) or {
+            "full_name": clean_name,
+            "readme_html": en_wrapped,
+            "readme_zh_html": zh_wrapped,
+            "updated_at": datetime.now(TZ).isoformat(timespec="seconds"),
+        }
+
+
+def search_github_repos(query: str, limit: int = 12) -> list[dict[str, Any]]:
+    """Search GitHub repositories by keyword and batch-translate descriptions into Chinese."""
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "github-star-radar/1.4",
+    }
+    token = os.getenv("GITHUB_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    params = {
+        "q": query.strip(),
+        "sort": "stars",
+        "order": "desc",
+        "per_page": min(max(limit, 1), 20),
+    }
+    with httpx.Client(timeout=20.0, headers=headers) as client:
+        resp = client.get(SEARCH_API_URL, params=params)
+        resp.raise_for_status()
+        data = resp.json()
+
+    repos: list[dict[str, Any]] = []
+    descs: list[str] = []
+    for idx, item in enumerate(data.get("items", [])[:limit], start=1):
+        desc = (item.get("description") or "").strip()
+        descs.append(desc)
+        repos.append(
+            {
+                "rank": idx,
+                "full_name": item["full_name"],
+                "url": item["html_url"],
+                "description": desc,
+                "description_zh": "",
+                "language": item.get("language") or "Unknown",
+                "total_stars": int(item.get("stargazers_count", 0)),
+                "forks": int(item.get("forks_count", 0)),
+                "stars_today": 0,
+                "fetched_at": datetime.now(TZ).isoformat(timespec="seconds"),
+                "has_readme": 1,
+            }
+        )
+
+    # Batch-translate all descriptions in one fast call
+    non_empty_indices = [i for i, d in enumerate(descs) if d and not _is_mostly_chinese(d)]
+    if non_empty_indices:
+        with httpx.Client(timeout=15.0, headers=HEADERS) as client:
+            translated = _translate_batch_chunked([descs[i] for i in non_empty_indices], client=client)
+            for idx, tr in zip(non_empty_indices, translated):
+                repos[idx]["description_zh"] = tr
+    for i, d in enumerate(descs):
+        if d and not repos[i]["description_zh"]:
+            repos[i]["description_zh"] = d
+
+    return repos
 
 
 def build_cached_readmes(repos: list[dict[str, Any]]) -> None:

@@ -121,6 +121,33 @@ class RadarApiClient {
         }
     }
 
+    suspend fun searchRepos(
+        query: String,
+        limit: Int = 12
+    ): SearchResponse = withContext(Dispatchers.IO) {
+        val target = "${baseUrl()}${EndpointVault.pathSearch}".toHttpUrlOrNull()?.newBuilder()
+            ?: throw IOException("请求初始化失败")
+        target.addQueryParameter("q", query.trim())
+        target.addQueryParameter("limit", limit.toString())
+
+        val req = Request.Builder().url(target.build()).get().build()
+        try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("检索服务异常 (${resp.code})")
+                val json = JSONObject(resp.body?.string().orEmpty())
+                val repos = parseReposJson(json.optJSONArray("repos"))
+                SearchResponse(
+                    query = json.optString("query", query),
+                    count = json.optInt("count", repos.size),
+                    cached = json.optBoolean("cached", false),
+                    repos = repos
+                )
+            }
+        } catch (_: IOException) {
+            throw IOException("云端搜索失败，请检查网络后重试")
+        }
+    }
+
     suspend fun fetchLatestSummary(): LatestSummary = withContext(Dispatchers.IO) {
         val req = Request.Builder().url("${baseUrl()}${EndpointVault.pathLatestSummary}").get().build()
         try {

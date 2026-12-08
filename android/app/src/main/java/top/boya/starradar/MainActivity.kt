@@ -32,12 +32,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
@@ -81,7 +85,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -141,6 +147,12 @@ fun StarRadarMainScreen() {
     var favorites by remember { mutableStateOf(favStore.loadAll()) }
     val favoriteNames = remember(favorites) { favorites.map { it.fullName.lowercase() }.toSet() }
     var repos by remember { mutableStateOf(initialCached?.repos ?: emptyList()) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<RepoItem>>(emptyList()) }
+    var searchLoading by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf<String?>(null) }
+    var searchHasQueried by remember { mutableStateOf(false) }
+    var searchFromCache by remember { mutableStateOf(false) }
     var languages by remember {
         mutableStateOf(
             if (initialCached != null && initialCached.languages.isNotEmpty()) {
@@ -340,6 +352,26 @@ fun StarRadarMainScreen() {
         )
     }
 
+    fun runCloudSearch(rawQuery: String = searchQuery) {
+        val q = rawQuery.trim()
+        if (q.isBlank()) return
+        searchQuery = q
+        scope.launch {
+            searchLoading = true
+            searchError = null
+            searchHasQueried = true
+            try {
+                val res = api.searchRepos(q, limit = 12)
+                searchResults = res.repos
+                searchFromCache = res.cached
+            } catch (e: Exception) {
+                searchError = e.message ?: "云端搜索失败，请稍后重试"
+            } finally {
+                searchLoading = false
+            }
+        }
+    }
+
     fun toggleFavorite(repo: RepoItem) {
         val (updated, added) = favStore.toggle(favorites, repo)
         favorites = updated
@@ -370,7 +402,8 @@ fun StarRadarMainScreen() {
                         Text(
                             text = when (currentTab) {
                                 0 -> "Star 飙升榜"
-                                1 -> "我的收藏"
+                                1 -> "云端搜索"
+                                2 -> "我的收藏"
                                 else -> "设置"
                             },
                             style = MaterialTheme.typography.titleMedium,
@@ -388,7 +421,16 @@ fun StarRadarMainScreen() {
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
                             )
-                        } else if (currentTab == 1) {
+                        } else if (currentTab == 1 && searchHasQueried && !searchLoading) {
+                            Text(
+                                text = if (searchFromCache) "云端缓存命中 · 共 ${searchResults.size} 项" else "已预译并缓存 · 共 ${searchResults.size} 项",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else if (currentTab == 2) {
                             Text(
                                 text = "已收藏 ${favorites.size} 个项目",
                                 style = MaterialTheme.typography.labelSmall,
@@ -401,7 +443,7 @@ fun StarRadarMainScreen() {
                     }
                 },
                 actions = {
-                    if (currentTab == 0 || currentTab == 1) {
+                    if (currentTab == 0 || currentTab == 1 || currentTab == 2) {
                         Surface(
                             onClick = {
                                 translateToZh = !translateToZh
@@ -457,12 +499,18 @@ fun StarRadarMainScreen() {
                 NavigationBarItem(
                     selected = currentTab == 1,
                     onClick = { currentTab = 1 },
-                    icon = { Icon(Icons.Default.Bookmark, contentDescription = null) },
-                    label = { Text("收藏", maxLines = 1, softWrap = false) }
+                    icon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    label = { Text("搜索", maxLines = 1, softWrap = false) }
                 )
                 NavigationBarItem(
                     selected = currentTab == 2,
                     onClick = { currentTab = 2 },
+                    icon = { Icon(Icons.Default.Bookmark, contentDescription = null) },
+                    label = { Text("收藏", maxLines = 1, softWrap = false) }
+                )
+                NavigationBarItem(
+                    selected = currentTab == 3,
+                    onClick = { currentTab = 3 },
                     icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                     label = { Text("设置", maxLines = 1, softWrap = false) }
                 )
@@ -487,7 +535,21 @@ fun StarRadarMainScreen() {
                 onToggleFavorite = { repo -> toggleFavorite(repo) },
                 onOpenRepo = { repo -> activeBrowserRepo = repo }
             )
-            1 -> FavoritesView(
+            1 -> SearchView(
+                modifier = Modifier.padding(padding),
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                onSearch = { q -> runCloudSearch(q) },
+                results = searchResults,
+                loading = searchLoading,
+                errorMsg = searchError,
+                hasQueried = searchHasQueried,
+                useChinese = translateToZh,
+                favoriteNames = favoriteNames,
+                onToggleFavorite = { repo -> toggleFavorite(repo) },
+                onOpenRepo = { repo -> activeBrowserRepo = repo }
+            )
+            2 -> FavoritesView(
                 modifier = Modifier.padding(padding),
                 favorites = favorites,
                 useChinese = translateToZh,
@@ -576,6 +638,152 @@ private fun LeaderboardView(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(repos, key = { it.fullName }) { repo ->
+                        RepoCard(
+                            repo = repo,
+                            useChinese = useChinese,
+                            isBookmarked = repo.fullName.lowercase() in favoriteNames,
+                            onToggleBookmark = { onToggleFavorite(repo) },
+                            onClick = { onOpenRepo(repo) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchView(
+    modifier: Modifier,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onSearch: (String) -> Unit,
+    results: List<RepoItem>,
+    loading: Boolean,
+    errorMsg: String?,
+    hasQueried: Boolean,
+    useChinese: Boolean,
+    favoriteNames: Set<String>,
+    onToggleFavorite: (RepoItem) -> Unit,
+    onOpenRepo: (RepoItem) -> Unit
+) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    val hotTags = remember { listOf("AI Agent", "MCP", "Android", "Rust", "LLM", "Docker") }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                placeholder = { Text("输入项目名、关键词（支持中英文）", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                singleLine = true,
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { onQueryChange("") }) {
+                            Icon(Icons.Default.Close, contentDescription = "清空")
+                        }
+                    }
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        keyboard?.hide()
+                        onSearch(query)
+                    }
+                ),
+                modifier = Modifier.weight(1f)
+            )
+            Button(
+                enabled = !loading && query.isNotBlank(),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                onClick = {
+                    keyboard?.hide()
+                    onSearch(query)
+                }
+            ) {
+                Text("搜索", maxLines = 1, softWrap = false)
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            hotTags.forEach { tag ->
+                FilterChip(
+                    selected = query.equals(tag, ignoreCase = true),
+                    onClick = {
+                        keyboard?.hide()
+                        onSearch(tag)
+                    },
+                    label = { Text(tag, maxLines = 1, softWrap = false) }
+                )
+            }
+        }
+
+        when {
+            loading -> {
+                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator()
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = "云端正在检索、翻译并预缓存项目...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            errorMsg != null -> {
+                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(errorMsg, color = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = { onSearch(query) }) { Text("重试", maxLines = 1) }
+                    }
+                }
+            }
+            !hasQueried -> {
+                Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text("搜索全站 GitHub 项目", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "云端自动完成检索、中文预译与 README 缓存，点开项目即可秒开",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            results.isEmpty() -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("未找到相关项目，换个关键词试试")
+                }
+            }
+            else -> {
+                LazyColumn(
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(results, key = { it.fullName }) { repo ->
                         RepoCard(
                             repo = repo,
                             useChinese = useChinese,
@@ -700,12 +908,19 @@ private fun RepoCard(
                 Spacer(Modifier.width(8.dp))
                 Box(
                     modifier = Modifier
-                        .background(Color(0xFF064E3B), RoundedCornerShape(999.dp))
+                        .background(
+                            if (repo.starsToday > 0) Color(0xFF064E3B) else Color(0xFF422006),
+                            RoundedCornerShape(999.dp)
+                        )
                         .padding(horizontal = 9.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = "+${formatCompactCount(repo.starsToday)} ★",
-                        color = Color(0xFF34D399),
+                        text = if (repo.starsToday > 0) {
+                            "+${formatCompactCount(repo.starsToday)} ★"
+                        } else {
+                            "★ ${formatCompactCount(repo.totalStars)}"
+                        },
+                        color = if (repo.starsToday > 0) Color(0xFF34D399) else Color(0xFFF59E0B),
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         softWrap = false,

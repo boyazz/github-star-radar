@@ -3,11 +3,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, Header, HTTPException, Query, Response
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -17,11 +20,20 @@ from .db import (
     get_daily_repos,
     get_last_fetch_info,
     get_repo_readme,
+    get_search_cache,
     init_db,
+    save_search_cache,
 )
-from .fetcher import run_daily_fetch, translate_to_zh
+from .fetcher import (
+    fetch_and_cache_single_readme,
+    run_daily_fetch,
+    search_github_repos,
+    translate_to_zh,
+)
 
 load_dotenv()
+TZ = ZoneInfo("Asia/Shanghai")
+_PRECACHE_POOL = ThreadPoolExecutor(max_workers=2)
 
 
 class TranslateRequest(BaseModel):
@@ -138,7 +150,13 @@ def cached_readme(
 
     def _build() -> dict[str, Any]:
         item = get_repo_readme(clean_repo)
-        if not item:
+        # On-demand cloud fetch + full Chinese translation if not yet cached (e.g. from search)
+        if not item or not item.get("readme_html"):
+            try:
+                item = fetch_and_cache_single_readme(clean_repo, force=False)
+            except Exception:
+                item = None
+        if not item or not item.get("readme_html"):
             return {
                 "full_name": clean_repo,
                 "url": f"https://github.com/{clean_repo}",
@@ -159,6 +177,58 @@ def cached_readme(
         }
 
     return _cached_json_response(cache_key, _build, if_none_match, max_age=600)
+
+
+def _precache_readmes_bg(full_names: list[str]) -> None:
+    for name in full_names:
+        try:
+            fetch_and_cache_single_readme(name, force=False)
+            _MEM_CACHE.pop(f"readme:{name.lower()}", None)
+        except Exception:
+            continue
+
+
+@app.get("/api/search")
+def search_projects(
+    background_tasks: BackgroundTasks,
+    q: str = Query(..., min_length=1, max_length=120),
+    limit: int = Query(default=12, ge=1, le=20),
+) -> dict[str, Any]:
+    clean_q = " ".join(q.strip().split())
+    if not clean_q:
+        raise HTTPException(status_code=400, detail="Empty query")
+
+    cache_key = f"{clean_q.lower()}:{limit}"
+    cached = get_search_cache(cache_key)
+    if cached:
+        try:
+            updated_dt = datetime.fromisoformat(cached["updated_at"])
+            if datetime.now(TZ) - updated_dt < timedelta(hours=6):
+                payload = json.loads(cached["payload_json"])
+                payload["cached"] = True
+                return payload
+        except Exception:
+            pass
+
+    try:
+        repos = search_github_repos(clean_q, limit=limit)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Search failed: {exc}") from exc
+
+    payload = {
+        "query": clean_q,
+        "count": len(repos),
+        "cached": False,
+        "repos": repos,
+    }
+    save_search_cache(cache_key, json.dumps(payload, ensure_ascii=False))
+
+    # Pre-fetch & translate READMEs in background so tapping any result opens instantly
+    repo_names = [r["full_name"] for r in repos[:8]]
+    if repo_names:
+        background_tasks.add_task(_PRECACHE_POOL.submit, _precache_readmes_bg, repo_names)
+
+    return payload
 
 
 @app.get("/api/latest-summary")

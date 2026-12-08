@@ -43,3 +43,10 @@ data class LatestSummary(
     val date: String?,
     val topRepos: List<RepoItem>
 )
+
+data class SearchResponse(
+    val query: String,
+    val count: Int,
+    val cached: Boolean,
+    val repos: List<RepoItem>
+)

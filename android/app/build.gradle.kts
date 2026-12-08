@@ -10,8 +10,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersionCode = 7
-val appVersionName = "1.3.0"
+val appVersionCode = 8
+val appVersionName = "1.4.0"
 
 val endpointsGenDir = layout.buildDirectory.dir("generated/source/endpoints")
 
@@ -195,6 +195,7 @@ val generateEncryptedEndpoints by tasks.registering {
                 val pathRefresh: String by lazy { dec(byteArrayOf(${enc("/api/refresh")})) }
                 val pathTranslate: String by lazy { dec(byteArrayOf(${enc("/api/translate")})) }
                 val pathReadme: String by lazy { dec(byteArrayOf(${enc("/api/readme")})) }
+                val pathSearch: String by lazy { dec(byteArrayOf(${enc("/api/search")})) }
 
                 val otaManifestUrls: List<String> by lazy {
                     listOf(
