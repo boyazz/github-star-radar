@@ -1,10 +1,10 @@
 {
-    "versionCode":  8,
-    "versionName":  "1.4.0",
-    "apkFileName":  "GitHubStarRadar-v1.4.0.apk",
-    "sha256":  "130a3d1449340586e347dd99d76cfc33e1b37d997f934937bc2f81c55ae38ec8",
+    "versionCode":  9,
+    "versionName":  "1.5.0",
+    "apkFileName":  "GitHubStarRadar-v1.5.0.apk",
+    "sha256":  "327a0f6085a4763127ac859884d7c638f0fd95a450ee577220c2b16bf3427a3a",
     "fileSizeBytes":  1522798,
-    "releaseNotes":  "v1.4.0: 新增云端搜索功能，输入关键词点击搜索后由云端自动检索、翻译简介、缓存结果并后台预译项目 README，点开项目即刻秒开",
-    "publishedAt":  "2026-12-08 19:49:47",
+    "releaseNotes":  "v1.5.0: 收藏全面迁移至云端并绑定脱敏设备指纹（免登录、彻底卸载重装自动恢复，不再存本地）；修复搜索结果点开未翻译与部分 README 译文不全问题",
+    "publishedAt":  "2026-12-08 20:26:25",
     "mandatory":  false
 }
