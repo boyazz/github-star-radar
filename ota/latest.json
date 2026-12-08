@@ -5,6 +5,6 @@
     "sha256":  "130a3d1449340586e347dd99d76cfc33e1b37d997f934937bc2f81c55ae38ec8",
     "fileSizeBytes":  1522798,
     "releaseNotes":  "v1.4.0: 新增云端搜索功能，输入关键词点击搜索后由云端自动检索、翻译简介、缓存结果并后台预译项目 README，点开项目即刻秒开",
-    "publishedAt":  "2026-12-08 19:48:11",
+    "publishedAt":  "2026-12-08 19:49:47",
     "mandatory":  false
 }
