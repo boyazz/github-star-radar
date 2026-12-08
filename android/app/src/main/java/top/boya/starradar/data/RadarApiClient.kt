@@ -15,8 +15,8 @@ import java.util.concurrent.TimeUnit
 
 class RadarApiClient {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
         .build()
 
     private fun baseUrl(): String {
@@ -145,6 +145,69 @@ class RadarApiClient {
             }
         } catch (_: IOException) {
             throw IOException("云端搜索失败，请检查网络后重试")
+        }
+    }
+
+    suspend fun fetchFavorites(deviceId: String): List<RepoItem> = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("${baseUrl()}${EndpointVault.pathFavorites}")
+            .header("X-Device-Id", deviceId)
+            .get()
+            .build()
+        try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("读取云端收藏失败 (${resp.code})")
+                val json = JSONObject(resp.body?.string().orEmpty())
+                parseReposJson(json.optJSONArray("repos"))
+            }
+        } catch (_: IOException) {
+            throw IOException("读取云端收藏失败，请检查网络")
+        }
+    }
+
+    suspend fun addFavorite(deviceId: String, repo: RepoItem) = withContext(Dispatchers.IO) {
+        val payload = JSONObject().apply {
+            put("full_name", repo.fullName)
+            put("url", repo.url)
+            put("description", repo.description)
+            put("description_zh", repo.descriptionZh)
+            put("language", repo.language)
+            put("total_stars", repo.totalStars)
+            put("forks", repo.forks)
+            put("stars_today", repo.starsToday)
+            put("fetched_at", repo.fetchedAt)
+            put("has_readme", repo.hasReadme)
+        }
+        val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        val req = Request.Builder()
+            .url("${baseUrl()}${EndpointVault.pathFavorites}")
+            .header("X-Device-Id", deviceId)
+            .post(body)
+            .build()
+        try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("收藏同步失败 (${resp.code})")
+            }
+        } catch (_: IOException) {
+            throw IOException("收藏同步失败，请检查网络")
+        }
+    }
+
+    suspend fun removeFavorite(deviceId: String, fullName: String) = withContext(Dispatchers.IO) {
+        val target = "${baseUrl()}${EndpointVault.pathFavorites}".toHttpUrlOrNull()?.newBuilder()
+            ?: throw IOException("请求初始化失败")
+        target.addQueryParameter("repo", fullName)
+        val req = Request.Builder()
+            .url(target.build())
+            .header("X-Device-Id", deviceId)
+            .delete()
+            .build()
+        try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("取消收藏失败 (${resp.code})")
+            }
+        } catch (_: IOException) {
+            throw IOException("取消收藏失败，请检查网络")
         }
     }
 

@@ -97,11 +97,19 @@ fun InAppBrowserScreen(
         wv.loadDataWithBaseURL(repo.url, html, "text/html", "UTF-8", null)
     }
 
+    // Reactive render: guarantees WebView always displays cached Chinese README once both are ready
+    LaunchedEffect(cachedReadme, useChinese, useCachedMode, webViewRef) {
+        val wv = webViewRef
+        val rd = cachedReadme
+        if (useCachedMode && wv != null && rd != null && rd.hasReadme) {
+            renderCachedIntoWebView(wv, rd, useChinese)
+        }
+    }
+
     LaunchedEffect(repo.fullName) {
         val local = cachedReadme
         if (local != null && local.hasReadme) {
             loadingCache = false
-            renderCachedIntoWebView(webViewRef, local, useChinese)
         }
         try {
             val remote = api.fetchReadme(
@@ -111,11 +119,7 @@ fun InAppBrowserScreen(
             )
             if (remote != null) {
                 cachedReadme = remote
-                if (remote.hasReadme) {
-                    if (useCachedMode) {
-                        renderCachedIntoWebView(webViewRef, remote, useChinese)
-                    }
-                } else {
+                if (!remote.hasReadme) {
                     useCachedMode = false
                     webViewRef?.loadUrl(repo.url)
                 }
@@ -384,7 +388,18 @@ fun InAppBrowserScreen(
             }
 
             if (loadingCache) {
-                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                Column(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CircularProgressIndicator()
+                    Text(
+                        text = "正在加载云端中文译文...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 12.dp)
+                    )
+                }
             }
         }
     }

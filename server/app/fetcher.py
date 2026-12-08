@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urljoin
@@ -188,61 +189,86 @@ def translate_to_zh(text: str, client: httpx.Client | None = None) -> str:
         return _do(tmp_client)
 
 
-def _translate_batch_chunked(texts: list[str], client: httpx.Client) -> list[str]:
-    """Translate text segments cleanly (Youdao mobile primary ~250ms, TranSmart/Google fallback)."""
+def _translate_single_batch(batch_buf: list[str]) -> list[str]:
+    """Translate a small batch (<= 10 items, <= 1200 chars) with accurate 1-to-1 line alignment."""
+    if not batch_buf:
+        return []
+    joined = "\n".join(batch_buf)
+    with httpx.Client(timeout=12.0, headers=HEADERS) as client:
+        # 1. Primary: m.youdao.com (fast ~250ms, clean Chinese)
+        try:
+            translated = _translate_youdao_mobile(joined, client)
+            if translated:
+                lines = [ln.strip() for ln in translated.splitlines() if ln.strip()]
+                if len(lines) == len(batch_buf):
+                    return lines
+                # If Youdao merged/split lines in a multi-item batch, translate items cleanly in smaller pairs
+                if len(batch_buf) > 1:
+                    mid = len(batch_buf) // 2
+                    return _translate_single_batch(batch_buf[:mid]) + _translate_single_batch(batch_buf[mid:])
+                return [translated.replace("\n", " ").strip()]
+        except Exception as y_err:
+            LOGGER.warning("Youdao batch fallback (%s)", y_err)
+
+        # 2. Secondary: TranSmart native 1-to-1 JSON array
+        tm_out = _translate_transmart_batch(batch_buf, client)
+        if tm_out and len(tm_out) == len(batch_buf):
+            return tm_out
+
+        # 3. Tertiary: Google POST
+        try:
+            g_out = _translate_google_post(joined, client)
+            if g_out:
+                lines = [ln.strip() for ln in g_out.splitlines() if ln.strip()]
+                if len(lines) == len(batch_buf):
+                    return lines
+        except Exception:
+            pass
+    return list(batch_buf)
+
+
+def _translate_batch_chunked(texts: list[str], client: httpx.Client | None = None) -> list[str]:
+    """Translate text segments concurrently in small batches for 100% completeness & speed."""
     if not texts:
         return []
     sanitized = [re.sub(r"\s*\n+\s*", " ", t).strip() for t in texts]
     results = list(texts)
-    batch_indices: list[int] = []
-    batch_buf: list[str] = []
-    batch_len = 0
 
-    def _flush() -> None:
-        nonlocal batch_indices, batch_buf, batch_len
-        if not batch_buf:
-            return
-        joined = "\n".join(batch_buf)
-        translated = ""
-        try:
-            translated = _translate_youdao_mobile(joined, client)
-        except Exception as y_err:
-            LOGGER.warning("Youdao batch fallback (%s)", y_err)
-
-        if translated:
-            lines = [ln.strip() for ln in translated.splitlines() if ln.strip()]
-            for idx, tr in zip(batch_indices, lines):
-                results[idx] = tr
-        else:
-            tm_out = _translate_transmart_batch(batch_buf, client)
-            if tm_out and len(tm_out) == len(batch_indices):
-                for idx, tr in zip(batch_indices, tm_out):
-                    if tr:
-                        results[idx] = tr
-            else:
-                try:
-                    g_out = _translate_google_post(joined, client)
-                    if g_out:
-                        lines = [ln.strip() for ln in g_out.splitlines() if ln.strip()]
-                        for idx, tr in zip(batch_indices, lines):
-                            results[idx] = tr
-                except Exception:
-                    pass
-        time.sleep(0.1)
-        batch_indices = []
-        batch_buf = []
-        batch_len = 0
+    batches: list[tuple[list[int], list[str]]] = []
+    cur_idx: list[int] = []
+    cur_buf: list[str] = []
+    cur_len = 0
 
     for i, seg in enumerate(sanitized):
         if not seg:
             continue
-        clipped = seg[:1200]
-        if batch_len + len(clipped) + 1 > 2800 or len(batch_buf) >= 25:
-            _flush()
-        batch_indices.append(i)
-        batch_buf.append(clipped)
-        batch_len += len(clipped) + 1
-    _flush()
+        clipped = seg[:900]
+        if cur_len + len(clipped) + 1 > 1100 or len(cur_buf) >= 8:
+            batches.append((cur_idx, cur_buf))
+            cur_idx, cur_buf, cur_len = [], [], 0
+        cur_idx.append(i)
+        cur_buf.append(clipped)
+        cur_len += len(clipped) + 1
+    if cur_buf:
+        batches.append((cur_idx, cur_buf))
+
+    if len(batches) == 1:
+        idxs, buf = batches[0]
+        for i, tr in zip(idxs, _translate_single_batch(buf)):
+            if tr:
+                results[i] = tr
+        return results
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [(idxs, pool.submit(_translate_single_batch, buf)) for idxs, buf in batches]
+        for idxs, fut in futures:
+            try:
+                translated_items = fut.result(timeout=25.0)
+                for i, tr in zip(idxs, translated_items):
+                    if tr:
+                        results[i] = tr
+            except Exception as exc:
+                LOGGER.warning("Batch future error (%s)", exc)
     return results
 
 

@@ -15,13 +15,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from .db import (
+    add_user_favorite,
     get_available_dates,
     get_cache_version_token,
     get_daily_repos,
     get_last_fetch_info,
     get_repo_readme,
     get_search_cache,
+    get_user_favorites,
     init_db,
+    remove_user_favorite,
     save_search_cache,
 )
 from .fetcher import (
@@ -38,6 +41,19 @@ _PRECACHE_POOL = ThreadPoolExecutor(max_workers=2)
 
 class TranslateRequest(BaseModel):
     texts: list[str]
+
+
+class FavoritePayload(BaseModel):
+    full_name: str
+    url: str
+    description: str = ""
+    description_zh: str = ""
+    language: str = "Unknown"
+    total_stars: int = 0
+    forks: int = 0
+    stars_today: int = 0
+    fetched_at: str = ""
+    has_readme: bool = True
 
 
 # Lightweight in-memory pre-serialized JSON cache (auto-invalidated on DB version change)
@@ -99,7 +115,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["*"],
 )
 
@@ -148,24 +164,33 @@ def cached_readme(
     clean_repo = repo.strip().strip("/")
     cache_key = f"readme:{clean_repo.lower()}"
 
+    item = get_repo_readme(clean_repo)
+    # On-demand cloud fetch + full Chinese translation if not yet cached
+    if not item or not item.get("readme_html"):
+        try:
+            item = fetch_and_cache_single_readme(clean_repo, force=False)
+            _MEM_CACHE.pop(cache_key, None)
+        except Exception:
+            item = None
+
+    if not item or not item.get("readme_html"):
+        # Do not cache empty misses in memory so next retry can succeed
+        empty_payload = {
+            "full_name": clean_repo,
+            "url": f"https://github.com/{clean_repo}",
+            "has_readme": False,
+            "has_zh": False,
+            "readme_html": "",
+            "readme_zh_html": "",
+            "updated_at": "",
+        }
+        return Response(
+            content=json.dumps(empty_payload, ensure_ascii=False).encode("utf-8"),
+            media_type="application/json; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
+
     def _build() -> dict[str, Any]:
-        item = get_repo_readme(clean_repo)
-        # On-demand cloud fetch + full Chinese translation if not yet cached (e.g. from search)
-        if not item or not item.get("readme_html"):
-            try:
-                item = fetch_and_cache_single_readme(clean_repo, force=False)
-            except Exception:
-                item = None
-        if not item or not item.get("readme_html"):
-            return {
-                "full_name": clean_repo,
-                "url": f"https://github.com/{clean_repo}",
-                "has_readme": False,
-                "has_zh": False,
-                "readme_html": "",
-                "readme_zh_html": "",
-                "updated_at": "",
-            }
         return {
             "full_name": item["full_name"],
             "url": f"https://github.com/{item['full_name']}",
@@ -177,6 +202,56 @@ def cached_readme(
         }
 
     return _cached_json_response(cache_key, _build, if_none_match, max_age=600)
+
+
+def _validate_device_id(x_device_id: str | None) -> str:
+    dev = (x_device_id or "").strip().lower()
+    if len(dev) < 16 or len(dev) > 128 or not all(c in "0123456789abcdef-_" for c in dev):
+        raise HTTPException(status_code=400, detail="Invalid device identity")
+    return dev
+
+
+@app.get("/api/favorites")
+def list_favorites(x_device_id: str | None = Header(default=None)) -> dict[str, Any]:
+    dev = _validate_device_id(x_device_id)
+    raw_list = get_user_favorites(dev)
+    repos = []
+    for idx, raw in enumerate(raw_list, start=1):
+        try:
+            obj = json.loads(raw)
+            obj["rank"] = idx
+            repos.append(obj)
+        except Exception:
+            continue
+    return {"count": len(repos), "repos": repos}
+
+
+@app.post("/api/favorites")
+def save_favorite(
+    payload: FavoritePayload,
+    background_tasks: BackgroundTasks,
+    x_device_id: str | None = Header(default=None),
+) -> dict[str, Any]:
+    dev = _validate_device_id(x_device_id)
+    clean_name = payload.full_name.strip().strip("/")
+    if "/" not in clean_name:
+        raise HTTPException(status_code=400, detail="Invalid repo name")
+    record = payload.model_dump()
+    record["full_name"] = clean_name
+    add_user_favorite(dev, clean_name, json.dumps(record, ensure_ascii=False))
+    background_tasks.add_task(_PRECACHE_POOL.submit, _precache_readmes_bg, [clean_name])
+    return {"status": "ok", "full_name": clean_name}
+
+
+@app.delete("/api/favorites")
+def delete_favorite(
+    repo: str = Query(..., min_length=3, max_length=160),
+    x_device_id: str | None = Header(default=None),
+) -> dict[str, Any]:
+    dev = _validate_device_id(x_device_id)
+    clean_name = repo.strip().strip("/")
+    remove_user_favorite(dev, clean_name)
+    return {"status": "ok", "full_name": clean_name}
 
 
 def _precache_readmes_bg(full_names: list[str]) -> None:

@@ -93,7 +93,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import top.boya.starradar.data.AppPrefs
-import top.boya.starradar.data.FavoritesStore
 import top.boya.starradar.data.LocalCache
 import top.boya.starradar.data.OtaInstallResult
 import top.boya.starradar.data.OtaReleaseInfo
@@ -101,6 +100,7 @@ import top.boya.starradar.data.OtaUpdateManager
 import top.boya.starradar.data.RadarApiClient
 import top.boya.starradar.data.RepoItem
 import top.boya.starradar.notify.NotificationHelper
+import top.boya.starradar.security.DeviceIdentity
 import top.boya.starradar.security.EndpointVault
 import top.boya.starradar.ui.InAppBrowserScreen
 import top.boya.starradar.worker.DailyCheckScheduler
@@ -136,7 +136,7 @@ fun StarRadarMainScreen() {
     val context = LocalContext.current
     val prefs = remember { AppPrefs(context) }
     val localCache = remember { LocalCache(context) }
-    val favStore = remember { FavoritesStore(context) }
+    val deviceId = remember { DeviceIdentity.getDeviceId(context) }
     val api = remember { RadarApiClient() }
     val otaManager = remember { OtaUpdateManager(context) }
     val scope = rememberCoroutineScope()
@@ -144,7 +144,8 @@ fun StarRadarMainScreen() {
 
     val initialCached = remember { localCache.loadDaily() }
     var currentTab by remember { mutableIntStateOf(0) }
-    var favorites by remember { mutableStateOf(favStore.loadAll()) }
+    var favorites by remember { mutableStateOf<List<RepoItem>>(emptyList()) }
+    var favoritesLoading by remember { mutableStateOf(true) }
     val favoriteNames = remember(favorites) { favorites.map { it.fullName.lowercase() }.toSet() }
     var repos by remember { mutableStateOf(initialCached?.repos ?: emptyList()) }
     var searchQuery by remember { mutableStateOf("") }
@@ -213,8 +214,23 @@ fun StarRadarMainScreen() {
         }
     }
 
+    fun loadCloudFavorites() {
+        scope.launch {
+            favoritesLoading = true
+            try {
+                favorites = api.fetchFavorites(deviceId)
+            } catch (_: Exception) {
+            } finally {
+                favoritesLoading = false
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
+        // Remove any legacy local favorites file so favorites live strictly in the cloud
+        runCatching { java.io.File(context.filesDir, "favorites_v1.json").delete() }
         loadDaily("全部")
+        loadCloudFavorites()
         otaManager.checkLatestRelease().onSuccess { check ->
             if (check.hasUpdate) {
                 startupUpdateRelease = check.release
@@ -373,10 +389,28 @@ fun StarRadarMainScreen() {
     }
 
     fun toggleFavorite(repo: RepoItem) {
-        val (updated, added) = favStore.toggle(favorites, repo)
-        favorites = updated
+        val exists = favorites.any { it.fullName.equals(repo.fullName, ignoreCase = true) }
+        val prev = favorites
+        val optimistic = if (exists) {
+            favorites.filterNot { it.fullName.equals(repo.fullName, ignoreCase = true) }
+        } else {
+            listOf(repo.copy(rank = 1)) + favorites
+        }.mapIndexed { idx, item -> item.copy(rank = idx + 1) }
+        favorites = optimistic
+
         scope.launch {
-            snackbar.showSnackbar(if (added) "已收藏 ${repo.fullName}" else "已取消收藏")
+            try {
+                if (exists) {
+                    api.removeFavorite(deviceId, repo.fullName)
+                    snackbar.showSnackbar("已从云端取消收藏")
+                } else {
+                    api.addFavorite(deviceId, repo)
+                    snackbar.showSnackbar("已同步收藏至云端")
+                }
+            } catch (e: Exception) {
+                favorites = prev
+                snackbar.showSnackbar(e.message ?: "云端收藏同步失败")
+            }
         }
     }
 
@@ -432,7 +466,7 @@ fun StarRadarMainScreen() {
                             )
                         } else if (currentTab == 2) {
                             Text(
-                                text = "已收藏 ${favorites.size} 个项目",
+                                text = "云端同步 · 已收藏 ${favorites.size} 个项目",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -504,7 +538,10 @@ fun StarRadarMainScreen() {
                 )
                 NavigationBarItem(
                     selected = currentTab == 2,
-                    onClick = { currentTab = 2 },
+                    onClick = {
+                        currentTab = 2
+                        loadCloudFavorites()
+                    },
                     icon = { Icon(Icons.Default.Bookmark, contentDescription = null) },
                     label = { Text("收藏", maxLines = 1, softWrap = false) }
                 )
@@ -552,6 +589,7 @@ fun StarRadarMainScreen() {
             2 -> FavoritesView(
                 modifier = Modifier.padding(padding),
                 favorites = favorites,
+                loading = favoritesLoading,
                 useChinese = translateToZh,
                 onToggleFavorite = { repo -> toggleFavorite(repo) },
                 onOpenRepo = { repo -> activeBrowserRepo = repo }
@@ -802,10 +840,17 @@ private fun SearchView(
 private fun FavoritesView(
     modifier: Modifier,
     favorites: List<RepoItem>,
+    loading: Boolean,
     useChinese: Boolean,
     onToggleFavorite: (RepoItem) -> Unit,
     onOpenRepo: (RepoItem) -> Unit
 ) {
+    if (loading && favorites.isEmpty()) {
+        Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+        return
+    }
     if (favorites.isEmpty()) {
         Box(
             modifier = modifier.fillMaxSize().padding(32.dp),

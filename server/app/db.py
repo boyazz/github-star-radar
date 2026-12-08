@@ -69,6 +69,17 @@ def init_db() -> None:
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS user_favorites (
+                device_id TEXT NOT NULL,
+                full_name TEXT NOT NULL,
+                repo_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (device_id, full_name)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_user_favorites_device
+                ON user_favorites (device_id, created_at DESC);
+
             CREATE TABLE IF NOT EXISTS fetch_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 snapshot_date TEXT NOT NULL,
@@ -275,6 +286,43 @@ def save_search_cache(query_key: str, payload_json: str) -> None:
                 updated_at = excluded.updated_at
             """,
             (query_key, payload_json, now_iso),
+        )
+
+
+def get_user_favorites(device_id: str) -> list[str]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT repo_json
+            FROM user_favorites
+            WHERE device_id = ?
+            ORDER BY created_at DESC
+            """,
+            (device_id,),
+        ).fetchall()
+    return [r["repo_json"] for r in rows]
+
+
+def add_user_favorite(device_id: str, full_name: str, repo_json: str) -> None:
+    now_iso = datetime.now(TZ).isoformat(timespec="seconds")
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO user_favorites (device_id, full_name, repo_json, created_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(device_id, full_name) DO UPDATE SET
+                repo_json = excluded.repo_json,
+                created_at = excluded.created_at
+            """,
+            (device_id, full_name, repo_json, now_iso),
+        )
+
+
+def remove_user_favorite(device_id: str, full_name: str) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "DELETE FROM user_favorites WHERE device_id = ? AND LOWER(full_name) = LOWER(?)",
+            (device_id, full_name),
         )
 
 
