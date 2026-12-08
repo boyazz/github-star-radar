@@ -1,10 +1,10 @@
 {
-    "versionCode":  7,
-    "versionName":  "1.3.0",
-    "apkFileName":  "GitHubStarRadar-v1.3.0.apk",
-    "sha256":  "eb7da76510440787968dcb195c3c97541b67e7f8de4e33f15cfd5d00949a21a3",
+    "versionCode":  8,
+    "versionName":  "1.4.0",
+    "apkFileName":  "GitHubStarRadar-v1.4.0.apk",
+    "sha256":  "130a3d1449340586e347dd99d76cfc33e1b37d997f934937bc2f81c55ae38ec8",
     "fileSizeBytes":  1522798,
-    "releaseNotes":  "v1.3.0: 新增项目收藏功能（榜单卡片与详情页顶栏均可一键收藏），底部新增「收藏」专属标签页并支持本地持久化随时回看",
-    "publishedAt":  "2026-12-05 18:03:02",
+    "releaseNotes":  "v1.4.0: 新增云端搜索功能，输入关键词点击搜索后由云端自动检索、翻译简介、缓存结果并后台预译项目 README，点开项目即刻秒开",
+    "publishedAt":  "2026-12-08 19:48:11",
     "mandatory":  false
 }
