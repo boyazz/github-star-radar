@@ -71,6 +71,12 @@ def init_db() -> None:
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS repo_releases (
+                full_name TEXT PRIMARY KEY,
+                payload_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS user_favorites (
                 device_id TEXT NOT NULL,
                 full_name TEXT NOT NULL,
@@ -322,6 +328,34 @@ def save_search_cache(query_key: str, payload_json: str) -> None:
                 updated_at = excluded.updated_at
             """,
             (query_key, payload_json, now_iso),
+        )
+
+
+def get_repo_release_cache(full_name: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT full_name, payload_json, updated_at
+            FROM repo_releases
+            WHERE LOWER(full_name) = LOWER(?)
+            """,
+            (full_name,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def save_repo_release_cache(full_name: str, payload_json: str) -> None:
+    now_iso = datetime.now(TZ).isoformat(timespec="seconds")
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO repo_releases (full_name, payload_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(full_name) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                updated_at = excluded.updated_at
+            """,
+            (full_name.lower(), payload_json, now_iso),
         )
 
 

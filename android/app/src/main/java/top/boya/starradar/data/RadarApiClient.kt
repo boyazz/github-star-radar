@@ -121,6 +121,45 @@ class RadarApiClient {
         }
     }
 
+    suspend fun fetchRelease(fullName: String): RepoReleaseInfo = withContext(Dispatchers.IO) {
+        val target = "${baseUrl()}${EndpointVault.pathReleases}".toHttpUrlOrNull()?.newBuilder()
+            ?: throw IOException("请求初始化失败")
+        target.addQueryParameter("repo", fullName)
+        val req = Request.Builder().url(target.build()).get().build()
+        try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+                val obj = JSONObject(resp.body?.string().orEmpty())
+                val arr = obj.optJSONArray("assets")
+                val assets = if (arr != null) {
+                    List(arr.length()) { i ->
+                        val a = arr.getJSONObject(i)
+                        ReleaseAsset(
+                            name = a.optString("name", ""),
+                            size = a.optLong("size", 0L),
+                            downloadCount = a.optInt("download_count", 0),
+                            downloadUrl = a.optString("download_url", "")
+                        )
+                    }.filter { it.downloadUrl.isNotBlank() }
+                } else {
+                    emptyList()
+                }
+                RepoReleaseInfo(
+                    fullName = obj.optString("full_name", fullName),
+                    hasRelease = obj.optBoolean("has_release", false),
+                    tagName = obj.optString("tag_name", ""),
+                    name = obj.optString("name", ""),
+                    publishedAt = obj.optString("published_at", ""),
+                    htmlUrl = obj.optString("html_url", "https://github.com/$fullName/releases"),
+                    prerelease = obj.optBoolean("prerelease", false),
+                    assets = assets
+                )
+            }
+        } catch (_: IOException) {
+            throw IOException("获取 Release 信息失败")
+        }
+    }
+
     suspend fun searchRepos(
         query: String,
         limit: Int = 12

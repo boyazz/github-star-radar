@@ -425,6 +425,88 @@ def fetch_and_cache_single_readme(full_name: str, force: bool = False) -> dict[s
         }
 
 
+def _asset_sort_key(asset: dict[str, Any]) -> tuple[int, str]:
+    name_l = (asset.get("name") or "").lower()
+    if name_l.endswith(".apk"):
+        return (0, name_l)
+    if name_l.endswith((".exe", ".msi", ".dmg", ".appimage", ".deb", ".rpm")):
+        return (1, name_l)
+    if name_l.endswith((".zip", ".tar.gz", ".tgz", ".7z")):
+        return (2, name_l)
+    return (3, name_l)
+
+
+def fetch_latest_release(full_name: str) -> dict[str, Any]:
+    """Fetch latest GitHub release & downloadable assets for a repository."""
+    clean_name = full_name.strip().strip("/")
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "github-star-radar/1.6",
+    }
+    token = os.getenv("GITHUB_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    empty = {
+        "full_name": clean_name,
+        "has_release": False,
+        "tag_name": "",
+        "name": "",
+        "published_at": "",
+        "html_url": f"https://github.com/{clean_name}/releases",
+        "prerelease": False,
+        "assets": [],
+    }
+
+    with httpx.Client(timeout=15.0, headers=headers) as client:
+        resp = client.get(f"https://api.github.com/repos/{clean_name}/releases/latest")
+        release_obj: dict[str, Any] | None = None
+        if resp.status_code == 200:
+            release_obj = resp.json()
+        elif resp.status_code == 404:
+            # Fallback to newest release (e.g., prerelease-only repos)
+            list_resp = client.get(
+                f"https://api.github.com/repos/{clean_name}/releases",
+                params={"per_page": 1},
+            )
+            if list_resp.status_code == 200:
+                arr = list_resp.json()
+                if isinstance(arr, list) and arr:
+                    release_obj = arr[0]
+        else:
+            resp.raise_for_status()
+
+    if not release_obj:
+        return empty
+
+    raw_assets = release_obj.get("assets") or []
+    assets: list[dict[str, Any]] = []
+    for a in raw_assets:
+        dl_url = (a.get("browser_download_url") or "").strip()
+        if not dl_url:
+            continue
+        assets.append(
+            {
+                "name": (a.get("name") or "").strip(),
+                "size": int(a.get("size") or 0),
+                "download_count": int(a.get("download_count") or 0),
+                "download_url": dl_url,
+            }
+        )
+    assets.sort(key=_asset_sort_key)
+
+    return {
+        "full_name": clean_name,
+        "has_release": True,
+        "tag_name": (release_obj.get("tag_name") or "").strip(),
+        "name": (release_obj.get("name") or release_obj.get("tag_name") or "").strip(),
+        "published_at": (release_obj.get("published_at") or "").strip(),
+        "html_url": (release_obj.get("html_url") or f"https://github.com/{clean_name}/releases").strip(),
+        "prerelease": bool(release_obj.get("prerelease", False)),
+        "assets": assets[:30],
+    }
+
+
 def search_github_repos(query: str, limit: int = 12) -> list[dict[str, Any]]:
     """Search GitHub repositories by keyword and batch-translate descriptions into Chinese."""
     headers = {

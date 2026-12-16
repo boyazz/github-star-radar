@@ -1,6 +1,9 @@
 package top.boya.starradar.ui
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -8,6 +11,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,20 +20,28 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -38,6 +51,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -60,8 +74,54 @@ import org.json.JSONArray
 import org.json.JSONObject
 import top.boya.starradar.data.LocalCache
 import top.boya.starradar.data.RadarApiClient
+import top.boya.starradar.data.ReleaseAsset
 import top.boya.starradar.data.RepoItem
 import top.boya.starradar.data.RepoReadme
+import top.boya.starradar.data.RepoReleaseInfo
+import java.util.Locale
+
+private fun openUrlInExternalBrowser(context: Context, url: String): Boolean {
+    if (url.isBlank()) return false
+    return try {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        true
+    } catch (_: Exception) {
+        false
+    }
+}
+
+private fun isReleaseDownloadUrl(url: String): Boolean {
+    val lower = url.lowercase(Locale.US)
+    if ("/releases/download/" in lower) return true
+    val clean = lower.substringBefore('?').substringBefore('#')
+    return clean.endsWith(".apk") ||
+        clean.endsWith(".zip") ||
+        clean.endsWith(".tar.gz") ||
+        clean.endsWith(".tgz") ||
+        clean.endsWith(".7z") ||
+        clean.endsWith(".exe") ||
+        clean.endsWith(".msi") ||
+        clean.endsWith(".dmg") ||
+        clean.endsWith(".deb") ||
+        clean.endsWith(".rpm") ||
+        clean.endsWith(".appimage")
+}
+
+private fun formatFileSize(bytes: Long): String {
+    if (bytes <= 0L) return ""
+    val kb = 1024.0
+    val mb = kb * 1024.0
+    val gb = mb * 1024.0
+    return when {
+        bytes >= gb -> String.format(Locale.US, "%.2f GB", bytes / gb)
+        bytes >= mb -> String.format(Locale.US, "%.1f MB", bytes / mb)
+        bytes >= kb -> String.format(Locale.US, "%.0f KB", bytes / kb)
+        else -> "$bytes B"
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -90,6 +150,8 @@ fun InAppBrowserScreen(
     var loadingCache by remember { mutableStateOf(cachedReadme == null) }
     var livePageTranslated by remember { mutableStateOf(false) }
     var translatingLive by remember { mutableStateOf(false) }
+    var releaseInfo by remember { mutableStateOf<RepoReleaseInfo?>(null) }
+    var showReleaseDialog by remember { mutableStateOf(false) }
 
     fun renderCachedIntoWebView(wv: WebView?, readme: RepoReadme?, zh: Boolean) {
         if (wv == null || readme == null || !readme.hasReadme) return
@@ -103,6 +165,15 @@ fun InAppBrowserScreen(
         val rd = cachedReadme
         if (useCachedMode && wv != null && rd != null && rd.hasReadme) {
             renderCachedIntoWebView(wv, rd, useChinese)
+        }
+    }
+
+    LaunchedEffect(repo.fullName) {
+        releaseInfo = null
+        try {
+            releaseInfo = api.fetchRelease(repo.fullName)
+        } catch (_: Exception) {
+            // Silently ignore if release info is unavailable
         }
     }
 
@@ -327,6 +398,104 @@ fun InAppBrowserScreen(
                 .padding(padding)
         ) {
             Column(Modifier.fillMaxSize()) {
+                val activeRelease = releaseInfo?.takeIf { it.hasRelease }
+                if (activeRelease != null) {
+                    Surface(
+                        color = Color(0xFF111827),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = Color(0xFF38BDF8)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Release ${activeRelease.tagName.ifBlank { activeRelease.name }}",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFFF8FAFC)
+                                    )
+                                    val subText = when {
+                                        activeRelease.assets.size == 1 -> {
+                                            val a = activeRelease.assets.first()
+                                            val sz = formatFileSize(a.size)
+                                            if (sz.isNotBlank()) "${a.name} · $sz" else a.name
+                                        }
+                                        activeRelease.assets.size > 1 -> "${activeRelease.assets.size} 个安装包可下载"
+                                        else -> "点击前往浏览器下载 Release"
+                                    }
+                                    Text(
+                                        text = subText,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF94A3B8)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Surface(
+                                onClick = {
+                                    when {
+                                        activeRelease.assets.size == 1 -> {
+                                            val ok = openUrlInExternalBrowser(context, activeRelease.assets.first().downloadUrl)
+                                            if (!ok) scope.launch { snackbar.showSnackbar("未找到可用浏览器") }
+                                        }
+                                        activeRelease.assets.size > 1 -> {
+                                            showReleaseDialog = true
+                                        }
+                                        else -> {
+                                            val ok = openUrlInExternalBrowser(context, activeRelease.htmlUrl)
+                                            if (!ok) scope.launch { snackbar.showSnackbar("未找到可用浏览器") }
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color(0xFF0284C7)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                        tint = Color.White
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = if (activeRelease.assets.size > 1) "选择下载" else "浏览器下载",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = Color(0xFF1E293B))
+                }
                 if (!useCachedMode && loadProgress in 1..99) {
                     LinearProgressIndicator(
                         progress = { loadProgress / 100f },
@@ -354,6 +523,11 @@ fun InAppBrowserScreen(
                                     val targetUrl = request?.url?.toString().orEmpty()
                                     val scheme = request?.url?.scheme?.lowercase().orEmpty()
                                     if (scheme != "https" && scheme != "http") return true
+                                    if (isReleaseDownloadUrl(targetUrl)) {
+                                        val ok = openUrlInExternalBrowser(ctx, targetUrl)
+                                        if (!ok) scope.launch { snackbar.showSnackbar("未找到可用浏览器") }
+                                        return true
+                                    }
                                     if (useCachedMode && targetUrl.isNotBlank()) {
                                         useCachedMode = false
                                         livePageTranslated = false
@@ -375,6 +549,11 @@ fun InAppBrowserScreen(
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                     loadProgress = newProgress
                                 }
+                            }
+
+                            setDownloadListener { url, _, _, _, _ ->
+                                val ok = openUrlInExternalBrowser(ctx, url)
+                                if (!ok) scope.launch { snackbar.showSnackbar("未找到可用浏览器") }
                             }
 
                             webViewRef = this
@@ -401,6 +580,124 @@ fun InAppBrowserScreen(
                     )
                 }
             }
+
+            val dlgRelease = releaseInfo
+            if (showReleaseDialog && dlgRelease != null && dlgRelease.hasRelease) {
+                ReleaseAssetsDialog(
+                    release = dlgRelease,
+                    onDownloadAsset = { asset ->
+                        showReleaseDialog = false
+                        val ok = openUrlInExternalBrowser(context, asset.downloadUrl)
+                        if (!ok) scope.launch { snackbar.showSnackbar("未找到可用浏览器") }
+                    },
+                    onOpenReleasePage = {
+                        showReleaseDialog = false
+                        val ok = openUrlInExternalBrowser(context, dlgRelease.htmlUrl)
+                        if (!ok) scope.launch { snackbar.showSnackbar("未找到可用浏览器") }
+                    },
+                    onDismiss = { showReleaseDialog = false }
+                )
+            }
         }
     }
+}
+
+@Composable
+private fun ReleaseAssetsDialog(
+    release: RepoReleaseInfo,
+    onDownloadAsset: (ReleaseAsset) -> Unit,
+    onOpenReleasePage: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text(
+                    text = "下载 Release ${release.tagName}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "点击文件将直接拉起系统浏览器下载",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(release.assets, key = { it.downloadUrl }) { asset ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFF1E293B),
+                        border = BorderStroke(1.dp, Color(0xFF334155)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onDownloadAsset(asset) }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = Color(0xFF38BDF8)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = asset.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color(0xFFF8FAFC),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val metaParts = buildList {
+                                    formatFileSize(asset.size).takeIf { it.isNotBlank() }?.let { add(it) }
+                                    if (asset.downloadCount > 0) add("${asset.downloadCount} 次下载")
+                                }
+                                if (metaParts.isNotEmpty()) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = metaParts.joinToString(" · "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF94A3B8)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onOpenReleasePage) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("浏览器看全部")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("关闭")
+            }
+        }
+    )
 }

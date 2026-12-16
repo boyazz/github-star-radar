@@ -21,14 +21,17 @@ from .db import (
     get_daily_repos,
     get_last_fetch_info,
     get_repo_readme,
+    get_repo_release_cache,
     get_search_cache,
     get_user_favorites,
     init_db,
     remove_user_favorite,
+    save_repo_release_cache,
     save_search_cache,
 )
 from .fetcher import (
     fetch_and_cache_single_readme,
+    fetch_latest_release,
     run_daily_fetch,
     search_github_repos,
     translate_to_zh,
@@ -202,6 +205,45 @@ def cached_readme(
         }
 
     return _cached_json_response(cache_key, _build, if_none_match, max_age=600)
+
+
+@app.get("/api/releases")
+def repo_releases(
+    repo: str = Query(..., min_length=3, max_length=160),
+) -> dict[str, Any]:
+    clean_repo = repo.strip().strip("/")
+    if "/" not in clean_repo:
+        raise HTTPException(status_code=400, detail="Invalid repo name")
+
+    cached = get_repo_release_cache(clean_repo)
+    if cached:
+        try:
+            updated_dt = datetime.fromisoformat(cached["updated_at"])
+            if datetime.now(TZ) - updated_dt < timedelta(hours=6):
+                return json.loads(cached["payload_json"])
+        except Exception:
+            pass
+
+    try:
+        payload = fetch_latest_release(clean_repo)
+        save_repo_release_cache(clean_repo, json.dumps(payload, ensure_ascii=False))
+        return payload
+    except Exception:
+        if cached:
+            try:
+                return json.loads(cached["payload_json"])
+            except Exception:
+                pass
+        return {
+            "full_name": clean_repo,
+            "has_release": False,
+            "tag_name": "",
+            "name": "",
+            "published_at": "",
+            "html_url": f"https://github.com/{clean_repo}/releases",
+            "prerelease": False,
+            "assets": [],
+        }
 
 
 def _validate_device_id(x_device_id: str | None) -> str:

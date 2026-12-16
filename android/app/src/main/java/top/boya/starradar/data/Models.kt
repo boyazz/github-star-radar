@@ -50,3 +50,21 @@ data class SearchResponse(
     val cached: Boolean,
     val repos: List<RepoItem>
 )
+
+data class ReleaseAsset(
+    val name: String,
+    val size: Long,
+    val downloadCount: Int,
+    val downloadUrl: String
+)
+
+data class RepoReleaseInfo(
+    val fullName: String,
+    val hasRelease: Boolean,
+    val tagName: String,
+    val name: String,
+    val publishedAt: String,
+    val htmlUrl: String,
+    val prerelease: Boolean,
+    val assets: List<ReleaseAsset>
+)
