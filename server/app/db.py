@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -60,6 +61,7 @@ def init_db() -> None:
                 full_name TEXT PRIMARY KEY,
                 readme_html TEXT NOT NULL DEFAULT '',
                 readme_zh_html TEXT NOT NULL DEFAULT '',
+                readme_hash TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL
             );
 
@@ -98,6 +100,14 @@ def init_db() -> None:
         if "description_zh" not in cols:
             conn.execute(
                 "ALTER TABLE daily_snapshots ADD COLUMN description_zh TEXT NOT NULL DEFAULT ''"
+            )
+        readme_cols = {
+            r["name"]
+            for r in conn.execute("PRAGMA table_info(repo_readmes)").fetchall()
+        }
+        if "readme_hash" not in readme_cols:
+            conn.execute(
+                "ALTER TABLE repo_readmes ADD COLUMN readme_hash TEXT NOT NULL DEFAULT ''"
             )
 
 
@@ -140,8 +150,8 @@ def save_snapshot(
                 has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in new_zh)
                 conn.execute(
                     """
-                    INSERT INTO repo_readmes (full_name, readme_html, readme_zh_html, updated_at)
-                    VALUES (?, ?, ?, ?)
+                    INSERT INTO repo_readmes (full_name, readme_html, readme_zh_html, readme_hash, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
                     ON CONFLICT(full_name) DO UPDATE SET
                         readme_html = excluded.readme_html,
                         readme_zh_html = CASE
@@ -149,12 +159,17 @@ def save_snapshot(
                             WHEN LENGTH(repo_readmes.readme_zh_html) > 0 THEN repo_readmes.readme_zh_html
                             ELSE excluded.readme_zh_html
                         END,
+                        readme_hash = CASE
+                            WHEN LENGTH(excluded.readme_hash) > 0 THEN excluded.readme_hash
+                            ELSE repo_readmes.readme_hash
+                        END,
                         updated_at = excluded.updated_at
                     """,
                     (
                         repo["full_name"],
                         repo.get("readme_html") or "",
                         new_zh,
+                        repo.get("readme_hash") or "",
                         now_iso,
                         1 if has_cjk else 0,
                     ),
@@ -167,6 +182,18 @@ def save_snapshot(
             (snapshot_date, len(repos), source, now_iso),
         )
     return len(repos)
+
+
+def log_fetch_ok(snapshot_date: str, repo_count: int, source: str, message: str) -> None:
+    now_iso = datetime.now(TZ).isoformat(timespec="seconds")
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO fetch_logs (snapshot_date, status, repo_count, source, message, created_at)
+            VALUES (?, 'ok', ?, ?, ?, ?)
+            """,
+            (snapshot_date, repo_count, source, message[:500], now_iso),
+        )
 
 
 def log_fetch_error(snapshot_date: str, message: str) -> None:
@@ -235,7 +262,7 @@ def get_repo_readme(full_name: str) -> dict[str, Any] | None:
     with get_conn() as conn:
         row = conn.execute(
             """
-            SELECT full_name, readme_html, readme_zh_html, updated_at
+            SELECT full_name, readme_html, readme_zh_html, readme_hash, updated_at
             FROM repo_readmes
             WHERE full_name = ?
             """,
@@ -244,14 +271,19 @@ def get_repo_readme(full_name: str) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
-def save_repo_readme(full_name: str, readme_html: str, readme_zh_html: str) -> None:
+def save_repo_readme(
+    full_name: str,
+    readme_html: str,
+    readme_zh_html: str,
+    readme_hash: str = "",
+) -> None:
     now_iso = datetime.now(TZ).isoformat(timespec="seconds")
     has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in (readme_zh_html or ""))
     with get_conn() as conn:
         conn.execute(
             """
-            INSERT INTO repo_readmes (full_name, readme_html, readme_zh_html, updated_at)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO repo_readmes (full_name, readme_html, readme_zh_html, readme_hash, updated_at)
+            VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(full_name) DO UPDATE SET
                 readme_html = excluded.readme_html,
                 readme_zh_html = CASE
@@ -259,9 +291,13 @@ def save_repo_readme(full_name: str, readme_html: str, readme_zh_html: str) -> N
                     WHEN LENGTH(repo_readmes.readme_zh_html) > 0 THEN repo_readmes.readme_zh_html
                     ELSE excluded.readme_zh_html
                 END,
+                readme_hash = CASE
+                    WHEN LENGTH(excluded.readme_hash) > 0 THEN excluded.readme_hash
+                    ELSE repo_readmes.readme_hash
+                END,
                 updated_at = excluded.updated_at
             """,
-            (full_name, readme_html, readme_zh_html, now_iso, 1 if has_cjk else 0),
+            (full_name, readme_html, readme_zh_html, readme_hash, now_iso, 1 if has_cjk else 0),
         )
 
 
@@ -324,6 +360,50 @@ def remove_user_favorite(device_id: str, full_name: str) -> None:
             "DELETE FROM user_favorites WHERE device_id = ? AND LOWER(full_name) = LOWER(?)",
             (device_id, full_name),
         )
+
+
+def get_all_favorited_repos() -> list[dict[str, Any]]:
+    """Return distinct bookmarked repositories across all devices."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT full_name, repo_json
+            FROM user_favorites
+            GROUP BY LOWER(full_name)
+            ORDER BY MAX(created_at) DESC
+            """
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def update_favorite_repo_metadata(full_name: str, updated_fields: dict[str, Any]) -> int:
+    """Merge refreshed repository metadata into all users' favorites for this repo."""
+    updated_count = 0
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT device_id, full_name, repo_json
+            FROM user_favorites
+            WHERE LOWER(full_name) = LOWER(?)
+            """,
+            (full_name,),
+        ).fetchall()
+        for row in rows:
+            try:
+                obj = json.loads(row["repo_json"])
+            except Exception:
+                obj = {"full_name": row["full_name"]}
+            obj.update(updated_fields)
+            conn.execute(
+                """
+                UPDATE user_favorites
+                SET repo_json = ?
+                WHERE device_id = ? AND full_name = ?
+                """,
+                (json.dumps(obj, ensure_ascii=False), row["device_id"], row["full_name"]),
+            )
+            updated_count += 1
+    return updated_count
 
 
 def get_last_fetch_info() -> dict[str, Any] | None:

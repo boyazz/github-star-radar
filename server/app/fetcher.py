@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import re
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
@@ -15,7 +18,16 @@ import markdown
 from bs4 import BeautifulSoup, NavigableString
 from dotenv import load_dotenv
 
-from .db import get_repo_readme, init_db, log_fetch_error, save_repo_readme, save_snapshot
+from .db import (
+    get_all_favorited_repos,
+    get_repo_readme,
+    init_db,
+    log_fetch_error,
+    log_fetch_ok,
+    save_repo_readme,
+    save_snapshot,
+    update_favorite_repo_metadata,
+)
 
 load_dotenv()
 
@@ -365,6 +377,14 @@ def _translate_html_to_zh(raw_body_html: str, client: httpx.Client) -> str:
     return body.decode_contents() if body else str(soup)
 
 
+def _compute_readme_hash(raw_md: str) -> str:
+    return hashlib.sha256((raw_md or "").encode("utf-8")).hexdigest()
+
+
+def _has_cjk(text: str) -> bool:
+    return bool(_CJK_RE.search(text or ""))
+
+
 def fetch_and_cache_single_readme(full_name: str, force: bool = False) -> dict[str, Any]:
     """Fetch, render, translate to Chinese, and persist a single repo's README."""
     clean_name = full_name.strip().strip("/")
@@ -381,8 +401,10 @@ def fetch_and_cache_single_readme(full_name: str, force: bool = False) -> dict[s
                 "full_name": clean_name,
                 "readme_html": "",
                 "readme_zh_html": "",
+                "readme_hash": "",
                 "updated_at": "",
             }
+        readme_hash = _compute_readme_hash(raw_md)
         body_html = md.convert(raw_md)
         soup = BeautifulSoup(body_html, "lxml")
         for bad in soup.find_all(["script", "iframe", "object", "embed"]):
@@ -393,11 +415,12 @@ def fetch_and_cache_single_readme(full_name: str, force: bool = False) -> dict[s
         zh_body = _translate_html_to_zh(clean_body, client=client)
         en_wrapped = _wrap_mobile_html(clean_body)
         zh_wrapped = _wrap_mobile_html(zh_body)
-        save_repo_readme(clean_name, en_wrapped, zh_wrapped)
+        save_repo_readme(clean_name, en_wrapped, zh_wrapped, readme_hash=readme_hash)
         return get_repo_readme(clean_name) or {
             "full_name": clean_name,
             "readme_html": en_wrapped,
             "readme_zh_html": zh_wrapped,
+            "readme_hash": readme_hash,
             "updated_at": datetime.now(TZ).isoformat(timespec="seconds"),
         }
 
@@ -468,7 +491,9 @@ def build_cached_readmes(repos: list[dict[str, Any]]) -> None:
             if not raw_md:
                 repo["readme_html"] = ""
                 repo["readme_zh_html"] = ""
+                repo["readme_hash"] = ""
                 continue
+            repo["readme_hash"] = _compute_readme_hash(raw_md)
             md.reset()
             body_html = md.convert(raw_md)
             soup = BeautifulSoup(body_html, "lxml")
@@ -595,6 +620,181 @@ def enrich_translations(repos: list[dict[str, Any]]) -> None:
                 repo["description_zh"] = translate_to_zh(desc, client=client)
 
 
+def refresh_favorited_repos() -> dict[str, Any]:
+    """Check all user-bookmarked repos for metadata/README changes and update content + Chinese translations."""
+    init_db()
+    today = datetime.now(TZ).strftime("%Y-%m-%d")
+    now_iso = datetime.now(TZ).isoformat(timespec="seconds")
+    favorites = get_all_favorited_repos()
+    if not favorites:
+        return {
+            "date": today,
+            "checked": 0,
+            "meta_updated": 0,
+            "readme_updated": 0,
+            "skipped_readme": 0,
+            "details": [],
+        }
+
+    gh_headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "github-star-radar/1.5",
+    }
+    token = os.getenv("GITHUB_TOKEN", "").strip()
+    if token:
+        gh_headers["Authorization"] = f"Bearer {token}"
+
+    md = markdown.Markdown(extensions=["fenced_code", "tables", "nl2br"])
+    meta_updated = 0
+    readme_updated = 0
+    skipped_readme = 0
+    details: list[dict[str, Any]] = []
+
+    with (
+        httpx.Client(timeout=15.0, headers=gh_headers) as gh_client,
+        httpx.Client(timeout=15.0, headers=HEADERS) as raw_client,
+    ):
+        for fav in favorites:
+            full_name = fav["full_name"].strip().strip("/")
+            try:
+                old_obj = json.loads(fav.get("repo_json") or "{}")
+            except Exception:
+                old_obj = {}
+
+            repo_meta_changed = False
+            repo_readme_changed = False
+            readme_status = "unchanged"
+
+            # 1. Check & refresh repository metadata (stars, forks, language, description + zh)
+            try:
+                resp = gh_client.get(f"https://api.github.com/repos/{full_name}")
+                if resp.status_code == 200:
+                    item = resp.json()
+                    new_stars = int(item.get("stargazers_count", old_obj.get("total_stars", 0)))
+                    new_forks = int(item.get("forks_count", old_obj.get("forks", 0)))
+                    new_lang = item.get("language") or old_obj.get("language") or "Unknown"
+                    new_desc = (item.get("description") or "").strip()
+                    new_url = item.get("html_url") or old_obj.get("url") or f"https://github.com/{full_name}"
+
+                    old_desc = (old_obj.get("description") or "").strip()
+                    old_desc_zh = (old_obj.get("description_zh") or "").strip()
+
+                    desc_needs_tr = bool(
+                        new_desc
+                        and (
+                            new_desc != old_desc
+                            or (not old_desc_zh)
+                            or (not _has_cjk(old_desc_zh) and _LATIN_RE.search(new_desc))
+                        )
+                    )
+                    if desc_needs_tr:
+                        new_desc_zh = translate_to_zh(new_desc, client=raw_client) or new_desc
+                    elif new_desc:
+                        new_desc_zh = old_desc_zh
+                    else:
+                        new_desc_zh = ""
+
+                    if (
+                        new_stars != int(old_obj.get("total_stars", 0))
+                        or new_forks != int(old_obj.get("forks", 0))
+                        or new_lang != (old_obj.get("language") or "Unknown")
+                        or new_desc != old_desc
+                        or new_desc_zh != old_desc_zh
+                        or new_url != old_obj.get("url")
+                    ):
+                        update_favorite_repo_metadata(
+                            full_name,
+                            {
+                                "url": new_url,
+                                "description": new_desc,
+                                "description_zh": new_desc_zh,
+                                "language": new_lang,
+                                "total_stars": new_stars,
+                                "forks": new_forks,
+                                "fetched_at": now_iso,
+                                "has_readme": True,
+                            },
+                        )
+                        meta_updated += 1
+                        repo_meta_changed = True
+                else:
+                    LOGGER.warning(
+                        "Favorite metadata check skipped for %s (HTTP %s)",
+                        full_name,
+                        resp.status_code,
+                    )
+            except Exception as exc:
+                LOGGER.warning("Favorite metadata check failed for %s (%s)", full_name, exc)
+
+            # 2. Check raw README.md content hash & translation completeness
+            try:
+                raw_md, branch = _fetch_raw_readme(full_name, raw_client)
+                if raw_md:
+                    new_hash = _compute_readme_hash(raw_md)
+                    existing = get_repo_readme(full_name)
+                    existing_html = (existing or {}).get("readme_html") or ""
+                    existing_zh = (existing or {}).get("readme_zh_html") or ""
+                    existing_hash = (existing or {}).get("readme_hash") or ""
+
+                    missing_zh = bool(_LATIN_RE.search(raw_md) and not _has_cjk(existing_zh))
+                    needs_readme_refresh = (
+                        not existing_html
+                        or existing_hash != new_hash
+                        or missing_zh
+                    )
+
+                    if needs_readme_refresh:
+                        md.reset()
+                        body_html = md.convert(raw_md)
+                        soup = BeautifulSoup(body_html, "lxml")
+                        for bad in soup.find_all(["script", "iframe", "object", "embed"]):
+                            bad.decompose()
+                        _rewrite_relative_urls(soup, full_name, branch)
+                        clean_body = soup.body.decode_contents() if soup.body else str(soup)
+
+                        zh_body = _translate_html_to_zh(clean_body, client=raw_client)
+                        en_wrapped = _wrap_mobile_html(clean_body)
+                        zh_wrapped = _wrap_mobile_html(zh_body)
+                        save_repo_readme(full_name, en_wrapped, zh_wrapped, readme_hash=new_hash)
+                        readme_updated += 1
+                        repo_readme_changed = True
+                        readme_status = "updated"
+                    else:
+                        skipped_readme += 1
+                        readme_status = "unchanged"
+                else:
+                    readme_status = "no_readme"
+            except Exception as exc:
+                LOGGER.warning("Favorite README check failed for %s (%s)", full_name, exc)
+                readme_status = f"error:{exc}"
+
+            details.append(
+                {
+                    "full_name": full_name,
+                    "meta_updated": repo_meta_changed,
+                    "readme_updated": repo_readme_changed,
+                    "readme_status": readme_status,
+                }
+            )
+
+    if meta_updated > 0 or readme_updated > 0:
+        log_fetch_ok(
+            today,
+            len(favorites),
+            "favorites_refresh",
+            f"Checked {len(favorites)} favorites: {meta_updated} meta updated, {readme_updated} README updated",
+        )
+
+    return {
+        "date": today,
+        "checked": len(favorites),
+        "meta_updated": meta_updated,
+        "readme_updated": readme_updated,
+        "skipped_readme": skipped_readme,
+        "details": details,
+    }
+
+
 def run_daily_fetch(limit: int | None = None) -> dict[str, Any]:
     init_db()
     fetch_limit = limit or int(os.getenv("FETCH_LIMIT", "30"))
@@ -618,16 +818,30 @@ def run_daily_fetch(limit: int | None = None) -> dict[str, Any]:
     enrich_translations(repos)
     build_cached_readmes(repos)
     count = save_snapshot(today, repos, source=source)
+
+    fav_summary: dict[str, Any] = {}
+    try:
+        fav_summary = refresh_favorited_repos()
+        LOGGER.info("Favorites daily refresh complete: %s", fav_summary)
+    except Exception as fav_err:
+        LOGGER.warning("Favorites daily refresh failed (%s)", fav_err)
+        fav_summary = {"error": str(fav_err)}
+
     return {
         "date": today,
         "count": count,
         "source": source,
         "top_repo": repos[0]["full_name"] if repos else None,
         "top_stars_today": repos[0]["stars_today"] if repos else 0,
+        "favorites_refresh": fav_summary,
     }
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    result = run_daily_fetch()
-    LOGGER.info("Daily fetch complete: %s", result)
+    if "--favorites-only" in sys.argv:
+        result = refresh_favorited_repos()
+        LOGGER.info("Favorites refresh complete: %s", result)
+    else:
+        result = run_daily_fetch()
+        LOGGER.info("Daily fetch complete: %s", result)
