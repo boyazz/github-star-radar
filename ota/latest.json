@@ -1,10 +1,10 @@
 {
-    "versionCode":  10,
-    "versionName":  "1.6.0",
-    "apkFileName":  "GitHubStarRadar-v1.6.0.apk",
-    "sha256":  "b7ce5bb8e661bfedc78e0230e4ada214c9203aed8d9a3577cf4a130a9bc12a7f",
+    "versionCode":  11,
+    "versionName":  "1.7.0",
+    "apkFileName":  "GitHubStarRadar-v1.7.0.apk",
+    "sha256":  "435cab7462f2bb289b442eba6ea185fb76f1d1eaa4a46ba8d571bc2b1f561ffa",
     "fileSizeBytes":  1539182,
-    "releaseNotes":  "新增项目 Release 下载功能：自动识别可下载版本与安装包列表（优先置顶 APK），点击直接拉起系统浏览器下载；在原页浏览时点击 Release 下载链接也会自动拉起浏览器下载。",
-    "publishedAt":  "2026-12-16 14:00:31",
+    "releaseNotes":  "优化搜索与翻译流程：搜索后直接秒出原文结果不提前翻译；点开具体项目后立即展示原文并由云端后台启动翻译，翻译未完成时隐藏翻译按钮，翻译完成后自动显示翻译按钮供一键切换中文。",
+    "publishedAt":  "2026-12-17 23:03:30",
     "mandatory":  false
 }
