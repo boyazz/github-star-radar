@@ -31,6 +31,7 @@ data class RepoReadme(
     val url: String,
     val hasReadme: Boolean,
     val hasZh: Boolean,
+    val translating: Boolean = false,
     val readmeHtml: String,
     val readmeZhHtml: String,
     val updatedAt: String,

@@ -58,6 +58,7 @@ class LocalCache(private val context: Context) {
             url = raw.optString("url", "https://github.com/$fullName"),
             hasReadme = raw.optBoolean("has_readme", false),
             hasZh = raw.optBoolean("has_zh", false),
+            translating = raw.optBoolean("translating", false),
             readmeHtml = raw.optString("readme_html", ""),
             readmeZhHtml = raw.optString("readme_zh_html", ""),
             updatedAt = raw.optString("updated_at", ""),

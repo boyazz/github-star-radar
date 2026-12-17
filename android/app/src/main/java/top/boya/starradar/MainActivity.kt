@@ -457,7 +457,7 @@ fun StarRadarMainScreen() {
                             )
                         } else if (currentTab == 1 && searchHasQueried && !searchLoading) {
                             Text(
-                                text = if (searchFromCache) "云端缓存命中 · 共 ${searchResults.size} 项" else "已预译并缓存 · 共 ${searchResults.size} 项",
+                                text = if (searchFromCache) "云端缓存命中 · 共 ${searchResults.size} 项" else "云端实时检索 · 共 ${searchResults.size} 项",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -775,7 +775,7 @@ private fun SearchView(
                         CircularProgressIndicator()
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            text = "云端正在检索、翻译并预缓存项目...",
+                            text = "云端正在检索项目...",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -804,7 +804,7 @@ private fun SearchView(
                         Text("搜索全站 GitHub 项目", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "云端自动完成检索、中文预译与 README 缓存，点开项目即可秒开",
+                            text = "搜索结果极速展示，点开任意项目后云端自动开始翻译",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

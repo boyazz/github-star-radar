@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
@@ -32,14 +33,19 @@ from .db import (
 from .fetcher import (
     fetch_and_cache_single_readme,
     fetch_latest_release,
+    fetch_raw_readme_only,
+    needs_readme_translation,
     run_daily_fetch,
     search_github_repos,
+    translate_cached_readme_bg,
     translate_to_zh,
 )
 
 load_dotenv()
 TZ = ZoneInfo("Asia/Shanghai")
 _PRECACHE_POOL = ThreadPoolExecutor(max_workers=2)
+_TRANSLATING_LOCK = threading.Lock()
+_TRANSLATING_REPOS: set[str] = set()
 
 
 class TranslateRequest(BaseModel):
@@ -159,6 +165,27 @@ def daily_ranking(
     return _cached_json_response(cache_key, _build, if_none_match, max_age=300)
 
 
+def _trigger_async_readme_translation(full_name: str) -> bool:
+    key = full_name.strip().lower()
+    with _TRANSLATING_LOCK:
+        if key in _TRANSLATING_REPOS:
+            return True
+        _TRANSLATING_REPOS.add(key)
+
+    def _worker() -> None:
+        try:
+            translate_cached_readme_bg(full_name)
+        except Exception:
+            pass
+        finally:
+            _MEM_CACHE.pop(f"readme:{key}", None)
+            with _TRANSLATING_LOCK:
+                _TRANSLATING_REPOS.discard(key)
+
+    _PRECACHE_POOL.submit(_worker)
+    return True
+
+
 @app.get("/api/readme")
 def cached_readme(
     repo: str = Query(..., min_length=3, max_length=160),
@@ -168,21 +195,21 @@ def cached_readme(
     cache_key = f"readme:{clean_repo.lower()}"
 
     item = get_repo_readme(clean_repo)
-    # On-demand cloud fetch + full Chinese translation if not yet cached
+    # Fast on-demand raw README fetch without blocking on translation
     if not item or not item.get("readme_html"):
         try:
-            item = fetch_and_cache_single_readme(clean_repo, force=False)
+            item = fetch_raw_readme_only(clean_repo)
             _MEM_CACHE.pop(cache_key, None)
         except Exception:
             item = None
 
     if not item or not item.get("readme_html"):
-        # Do not cache empty misses in memory so next retry can succeed
         empty_payload = {
             "full_name": clean_repo,
             "url": f"https://github.com/{clean_repo}",
             "has_readme": False,
             "has_zh": False,
+            "translating": False,
             "readme_html": "",
             "readme_zh_html": "",
             "updated_at": "",
@@ -193,14 +220,38 @@ def cached_readme(
             headers={"Cache-Control": "no-store"},
         )
 
+    zh_html = item.get("readme_zh_html") or ""
+    has_zh = bool(zh_html and any("\u4e00" <= ch <= "\u9fff" for ch in zh_html))
+
+    if not has_zh:
+        translating = False
+        if needs_readme_translation(item["readme_html"]):
+            translating = _trigger_async_readme_translation(clean_repo)
+        payload = {
+            "full_name": item["full_name"],
+            "url": f"https://github.com/{item['full_name']}",
+            "has_readme": True,
+            "has_zh": False,
+            "translating": translating,
+            "readme_html": item["readme_html"],
+            "readme_zh_html": "",
+            "updated_at": item["updated_at"],
+        }
+        return Response(
+            content=json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+            media_type="application/json; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
+
     def _build() -> dict[str, Any]:
         return {
             "full_name": item["full_name"],
             "url": f"https://github.com/{item['full_name']}",
-            "has_readme": bool(item["readme_html"]),
-            "has_zh": bool(item["readme_zh_html"]),
+            "has_readme": True,
+            "has_zh": True,
+            "translating": False,
             "readme_html": item["readme_html"],
-            "readme_zh_html": item["readme_zh_html"],
+            "readme_zh_html": zh_html,
             "updated_at": item["updated_at"],
         }
 
@@ -339,12 +390,6 @@ def search_projects(
         "repos": repos,
     }
     save_search_cache(cache_key, json.dumps(payload, ensure_ascii=False))
-
-    # Pre-fetch & translate READMEs in background so tapping any result opens instantly
-    repo_names = [r["full_name"] for r in repos[:8]]
-    if repo_names:
-        background_tasks.add_task(_PRECACHE_POOL.submit, _precache_readmes_bg, repo_names)
-
     return payload
 
 

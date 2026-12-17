@@ -69,6 +69,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -145,8 +146,8 @@ fun InAppBrowserScreen(
     var canGoBack by remember { mutableStateOf(false) }
 
     var useCachedMode by remember { mutableStateOf(true) }
-    var useChinese by remember { mutableStateOf(initialUseChinese) }
     var cachedReadme by remember { mutableStateOf<RepoReadme?>(cache.loadReadme(repo.fullName)) }
+    var useChinese by remember { mutableStateOf(initialUseChinese && (cachedReadme?.hasZh == true)) }
     var loadingCache by remember { mutableStateOf(cachedReadme == null) }
     var livePageTranslated by remember { mutableStateOf(false) }
     var translatingLive by remember { mutableStateOf(false) }
@@ -185,11 +186,16 @@ fun InAppBrowserScreen(
         try {
             val remote = api.fetchReadme(
                 fullName = repo.fullName,
-                ifNoneMatch = local?.etag,
+                ifNoneMatch = if (local?.hasZh == true) local.etag else null,
                 onRawResponse = { raw, etag -> cache.saveReadme(repo.fullName, raw, etag) }
             )
             if (remote != null) {
                 cachedReadme = remote
+                if (remote.hasZh && local == null) {
+                    useChinese = initialUseChinese
+                } else if (!remote.hasZh) {
+                    useChinese = false
+                }
                 if (!remote.hasReadme) {
                     useCachedMode = false
                     webViewRef?.loadUrl(repo.url)
@@ -202,6 +208,32 @@ fun InAppBrowserScreen(
             }
         } finally {
             loadingCache = false
+        }
+    }
+
+    // Background polling while cloud translation is running; reveals translate button once ready
+    LaunchedEffect(repo.fullName, cachedReadme?.hasZh, cachedReadme?.translating, useCachedMode) {
+        val current = cachedReadme
+        if (!useCachedMode || current == null || !current.hasReadme || current.hasZh || !current.translating) {
+            return@LaunchedEffect
+        }
+        repeat(30) {
+            delay(2000L)
+            try {
+                val polled = api.fetchReadme(
+                    fullName = repo.fullName,
+                    ifNoneMatch = null,
+                    onRawResponse = { raw, etag -> cache.saveReadme(repo.fullName, raw, etag) }
+                )
+                if (polled != null) {
+                    cachedReadme = polled
+                    if (polled.hasZh || !polled.translating) {
+                        return@LaunchedEffect
+                    }
+                }
+            } catch (_: Exception) {
+                // Keep polling silently on transient error
+            }
         }
     }
 
@@ -300,7 +332,12 @@ fun InAppBrowserScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = if (useCachedMode) "云端秒开 · 完整预译" else "GitHub 原页",
+                            text = when {
+                                !useCachedMode -> "GitHub 原页"
+                                cachedReadme?.hasZh == true -> "云端秒开 · 译文就绪"
+                                cachedReadme?.translating == true -> "云端原文 · 正在翻译..."
+                                else -> "云端秒开 · 原文"
+                            },
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
@@ -310,45 +347,48 @@ fun InAppBrowserScreen(
                     }
                 },
                 actions = {
-                    val activeZh = if (useCachedMode) useChinese else livePageTranslated
-                    Surface(
-                        onClick = {
-                            if (useCachedMode) {
-                                useChinese = !useChinese
-                                renderCachedIntoWebView(webViewRef, cachedReadme, useChinese)
-                            } else {
-                                toggleLivePageTranslation()
-                            }
-                        },
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (activeZh) Color(0xFF422006) else Color(0xFF1E293B),
-                        border = BorderStroke(
-                            1.dp,
-                            if (activeZh) MaterialTheme.colorScheme.primary else Color(0xFF334155)
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Default.Translate,
-                                contentDescription = null,
-                                modifier = Modifier.size(14.dp),
-                                tint = if (activeZh) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = if (useCachedMode) {
-                                    if (useChinese) "中文" else "原文"
+                    val showTranslateBtn = !useCachedMode || (cachedReadme?.hasZh == true)
+                    if (showTranslateBtn) {
+                        val activeZh = if (useCachedMode) useChinese else livePageTranslated
+                        Surface(
+                            onClick = {
+                                if (useCachedMode) {
+                                    useChinese = !useChinese
+                                    renderCachedIntoWebView(webViewRef, cachedReadme, useChinese)
                                 } else {
-                                    if (livePageTranslated) "还原" else "译"
-                                },
-                                maxLines = 1,
-                                softWrap = false,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (activeZh) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    toggleLivePageTranslation()
+                                }
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (activeZh) Color(0xFF422006) else Color(0xFF1E293B),
+                            border = BorderStroke(
+                                1.dp,
+                                if (activeZh) MaterialTheme.colorScheme.primary else Color(0xFF334155)
                             )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.Translate,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                    tint = if (activeZh) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = if (useCachedMode) {
+                                        if (useChinese) "中文" else "翻译"
+                                    } else {
+                                        if (livePageTranslated) "还原" else "译"
+                                    },
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (activeZh) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                         }
                     }
 

@@ -110,6 +110,7 @@ class RadarApiClient {
                     url = obj.optString("url", "https://github.com/$fullName"),
                     hasReadme = obj.optBoolean("has_readme", false),
                     hasZh = obj.optBoolean("has_zh", false),
+                    translating = obj.optBoolean("translating", false),
                     readmeHtml = obj.optString("readme_html", ""),
                     readmeZhHtml = obj.optString("readme_zh_html", ""),
                     updatedAt = obj.optString("updated_at", ""),

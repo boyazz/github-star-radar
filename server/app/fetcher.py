@@ -385,6 +385,79 @@ def _has_cjk(text: str) -> bool:
     return bool(_CJK_RE.search(text or ""))
 
 
+def needs_readme_translation(readme_html: str) -> bool:
+    """Return True if rendered README HTML contains substantial English text needing Chinese translation."""
+    if not readme_html:
+        return False
+    soup = BeautifulSoup(readme_html, "lxml")
+    for tag in soup.find_all(list(_SKIP_TAGS)):
+        tag.decompose()
+    plain = soup.get_text(" ", strip=True)
+    if not plain or _is_mostly_chinese(plain):
+        return False
+    return bool(_LATIN_RE.search(plain))
+
+
+def fetch_raw_readme_only(full_name: str) -> dict[str, Any]:
+    """Fast-fetch & render raw README HTML without blocking on translation."""
+    clean_name = full_name.strip().strip("/")
+    md = markdown.Markdown(extensions=["fenced_code", "tables", "nl2br"])
+    with httpx.Client(timeout=15.0, headers=HEADERS) as client:
+        raw_md, branch = _fetch_raw_readme(clean_name, client)
+        if not raw_md:
+            return {
+                "full_name": clean_name,
+                "readme_html": "",
+                "readme_zh_html": "",
+                "readme_hash": "",
+                "updated_at": "",
+            }
+        readme_hash = _compute_readme_hash(raw_md)
+        body_html = md.convert(raw_md)
+        soup = BeautifulSoup(body_html, "lxml")
+        for bad in soup.find_all(["script", "iframe", "object", "embed"]):
+            bad.decompose()
+        _rewrite_relative_urls(soup, clean_name, branch)
+        clean_body = soup.body.decode_contents() if soup.body else str(soup)
+        en_wrapped = _wrap_mobile_html(clean_body)
+        save_repo_readme(clean_name, en_wrapped, "", readme_hash=readme_hash)
+        return get_repo_readme(clean_name) or {
+            "full_name": clean_name,
+            "readme_html": en_wrapped,
+            "readme_zh_html": "",
+            "readme_hash": readme_hash,
+            "updated_at": datetime.now(TZ).isoformat(timespec="seconds"),
+        }
+
+
+def translate_cached_readme_bg(full_name: str) -> bool:
+    """Translate an already-cached raw README HTML into Simplified Chinese in background."""
+    clean_name = full_name.strip().strip("/")
+    existing = get_repo_readme(clean_name)
+    if not existing or not existing.get("readme_html"):
+        res = fetch_and_cache_single_readme(clean_name, force=True)
+        return _has_cjk(res.get("readme_zh_html") or "")
+
+    if _has_cjk(existing.get("readme_zh_html") or ""):
+        return True
+
+    en_html = existing["readme_html"]
+    soup = BeautifulSoup(en_html, "lxml")
+    clean_body = soup.body.decode_contents() if soup.body else en_html
+    with httpx.Client(timeout=15.0, headers=HEADERS) as client:
+        zh_body = _translate_html_to_zh(clean_body, client=client)
+    if not _has_cjk(zh_body):
+        return False
+    zh_wrapped = _wrap_mobile_html(zh_body)
+    save_repo_readme(
+        clean_name,
+        en_html,
+        zh_wrapped,
+        readme_hash=existing.get("readme_hash") or "",
+    )
+    return True
+
+
 def fetch_and_cache_single_readme(full_name: str, force: bool = False) -> dict[str, Any]:
     """Fetch, render, translate to Chinese, and persist a single repo's README."""
     clean_name = full_name.strip().strip("/")
@@ -508,10 +581,10 @@ def fetch_latest_release(full_name: str) -> dict[str, Any]:
 
 
 def search_github_repos(query: str, limit: int = 12) -> list[dict[str, Any]]:
-    """Search GitHub repositories by keyword and batch-translate descriptions into Chinese."""
+    """Search GitHub repositories by keyword without translating results (on-demand translation happens on open)."""
     headers = {
         "Accept": "application/vnd.github+json",
-        "User-Agent": "github-star-radar/1.4",
+        "User-Agent": "github-star-radar/1.7",
     }
     token = os.getenv("GITHUB_TOKEN", "").strip()
     if token:
@@ -529,10 +602,8 @@ def search_github_repos(query: str, limit: int = 12) -> list[dict[str, Any]]:
         data = resp.json()
 
     repos: list[dict[str, Any]] = []
-    descs: list[str] = []
     for idx, item in enumerate(data.get("items", [])[:limit], start=1):
         desc = (item.get("description") or "").strip()
-        descs.append(desc)
         repos.append(
             {
                 "rank": idx,
@@ -548,17 +619,6 @@ def search_github_repos(query: str, limit: int = 12) -> list[dict[str, Any]]:
                 "has_readme": 1,
             }
         )
-
-    # Batch-translate all descriptions in one fast call
-    non_empty_indices = [i for i, d in enumerate(descs) if d and not _is_mostly_chinese(d)]
-    if non_empty_indices:
-        with httpx.Client(timeout=15.0, headers=HEADERS) as client:
-            translated = _translate_batch_chunked([descs[i] for i in non_empty_indices], client=client)
-            for idx, tr in zip(non_empty_indices, translated):
-                repos[idx]["description_zh"] = tr
-    for i, d in enumerate(descs):
-        if d and not repos[i]["description_zh"]:
-            repos[i]["description_zh"] = d
 
     return repos
 
