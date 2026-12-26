@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from .db import (
     add_user_favorite,
+    clear_user_history,
     get_available_dates,
     get_cache_version_token,
     get_daily_repos,
@@ -25,10 +26,13 @@ from .db import (
     get_repo_release_cache,
     get_search_cache,
     get_user_favorites,
+    get_user_history,
     init_db,
     remove_user_favorite,
+    remove_user_history_item,
     save_repo_release_cache,
     save_search_cache,
+    upsert_user_history,
 )
 from .fetcher import (
     fetch_and_cache_single_readme,
@@ -347,13 +351,84 @@ def delete_favorite(
     return {"status": "ok", "full_name": clean_name}
 
 
-def _precache_readmes_bg(full_names: list[str]) -> None:
-    for name in full_names:
+@app.get("/api/history")
+def list_history(
+    limit: int = Query(default=100, ge=1, le=100),
+    x_device_id: str | None = Header(default=None),
+) -> dict[str, Any]:
+    dev = _validate_device_id(x_device_id)
+    rows = get_user_history(dev, limit=limit)
+    items = []
+    for idx, row in enumerate(rows, start=1):
         try:
-            fetch_and_cache_single_readme(name, force=False)
-            _MEM_CACHE.pop(f"readme:{name.lower()}", None)
+            repo_obj = json.loads(row["repo_json"])
+            repo_obj["rank"] = idx
+            items.append(
+                {
+                    "viewed_at": row["viewed_at"],
+                    "viewed_at_ms": int(row["viewed_at_ms"] or 0),
+                    "repo": repo_obj,
+                }
+            )
         except Exception:
             continue
+    return {"count": len(items), "items": items}
+
+
+@app.post("/api/history")
+def record_history(
+    payload: FavoritePayload,
+    x_device_id: str | None = Header(default=None),
+) -> dict[str, Any]:
+    dev = _validate_device_id(x_device_id)
+    clean_name = payload.full_name.strip().strip("/")
+    if "/" not in clean_name:
+        raise HTTPException(status_code=400, detail="Invalid repo name")
+    record = payload.model_dump()
+    record["full_name"] = clean_name
+    viewed_at, viewed_at_ms = upsert_user_history(
+        dev,
+        clean_name,
+        json.dumps(record, ensure_ascii=False),
+        max_items=100,
+    )
+    return {
+        "status": "ok",
+        "full_name": clean_name,
+        "viewed_at": viewed_at,
+        "viewed_at_ms": viewed_at_ms,
+    }
+
+
+@app.delete("/api/history")
+def delete_history(
+    repo: str | None = Query(default=None, min_length=3, max_length=160),
+    x_device_id: str | None = Header(default=None),
+) -> dict[str, Any]:
+    dev = _validate_device_id(x_device_id)
+    if repo:
+        clean_name = repo.strip().strip("/")
+        remove_user_history_item(dev, clean_name)
+        return {"status": "ok", "full_name": clean_name}
+    removed = clear_user_history(dev)
+    return {"status": "ok", "cleared": removed}
+
+
+def _precache_readmes_bg(full_names: list[str]) -> None:
+    for name in full_names:
+        key = name.strip().lower()
+        with _TRANSLATING_LOCK:
+            if key in _TRANSLATING_REPOS:
+                continue
+            _TRANSLATING_REPOS.add(key)
+        try:
+            fetch_and_cache_single_readme(name, force=False)
+            _MEM_CACHE.pop(f"readme:{key}", None)
+        except Exception:
+            continue
+        finally:
+            with _TRANSLATING_LOCK:
+                _TRANSLATING_REPOS.discard(key)
 
 
 @app.get("/api/search")

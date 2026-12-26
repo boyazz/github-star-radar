@@ -39,6 +39,9 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -93,6 +96,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import top.boya.starradar.data.AppPrefs
+import top.boya.starradar.data.HistoryItem
 import top.boya.starradar.data.LocalCache
 import top.boya.starradar.data.OtaInstallResult
 import top.boya.starradar.data.OtaReleaseInfo
@@ -104,6 +108,10 @@ import top.boya.starradar.security.DeviceIdentity
 import top.boya.starradar.security.EndpointVault
 import top.boya.starradar.ui.InAppBrowserScreen
 import top.boya.starradar.worker.DailyCheckScheduler
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private val notifPermissionLauncher = registerForActivityResult(
@@ -143,10 +151,16 @@ fun StarRadarMainScreen() {
     val snackbar = remember { SnackbarHostState() }
 
     val initialCached = remember { localCache.loadDaily() }
+    val initialHistory = remember { localCache.loadHistory() }
     var currentTab by remember { mutableIntStateOf(0) }
+    var collectionSubTab by remember { mutableIntStateOf(0) } // 0 = 收藏, 1 = 浏览历史
     var favorites by remember { mutableStateOf<List<RepoItem>>(emptyList()) }
     var favoritesLoading by remember { mutableStateOf(true) }
     val favoriteNames = remember(favorites) { favorites.map { it.fullName.lowercase() }.toSet() }
+    var historyItems by remember { mutableStateOf(initialHistory) }
+    var historyLoading by remember { mutableStateOf(initialHistory.isEmpty()) }
+    val pendingHistoryUploads = remember { mutableMapOf<String, HistoryItem>() }
+    var showClearHistoryDialog by remember { mutableStateOf(false) }
     var repos by remember { mutableStateOf(initialCached?.repos ?: emptyList()) }
     var searchQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<RepoItem>>(emptyList()) }
@@ -226,11 +240,130 @@ fun StarRadarMainScreen() {
         }
     }
 
+    fun loadCloudHistory() {
+        scope.launch {
+            if (historyItems.isEmpty()) {
+                historyLoading = true
+            }
+            try {
+                if (pendingHistoryUploads.isNotEmpty()) {
+                    val pendingSnapshot = pendingHistoryUploads.values.sortedBy { it.viewedAtMillis }
+                    for (pending in pendingSnapshot) {
+                        runCatching {
+                            api.recordHistory(deviceId, pending.repo)
+                        }.onSuccess {
+                            pendingHistoryUploads.remove(pending.repo.fullName.lowercase())
+                        }
+                    }
+                }
+                val remote = api.fetchHistory(deviceId, limit = 100)
+                val merged = if (pendingHistoryUploads.isEmpty()) {
+                    remote
+                } else {
+                    val pendingKeys = pendingHistoryUploads.keys
+                    val combined = pendingHistoryUploads.values.toList() +
+                        remote.filterNot { it.repo.fullName.lowercase() in pendingKeys }
+                    combined.sortedByDescending { it.viewedAtMillis }.take(100)
+                }
+                historyItems = merged
+                localCache.saveHistory(merged)
+            } catch (_: Exception) {
+            } finally {
+                historyLoading = false
+            }
+        }
+    }
+
+    fun recordRepoHistory(repo: RepoItem) {
+        val nowMs = System.currentTimeMillis()
+        val key = repo.fullName.lowercase()
+        val existing = historyItems.firstOrNull { it.repo.fullName.equals(repo.fullName, ignoreCase = true) }
+        val mergedRepo = if (repo.descriptionZh.isBlank() && !existing?.repo?.descriptionZh.isNullOrBlank()) {
+            repo.copy(descriptionZh = existing!!.repo.descriptionZh)
+        } else {
+            repo
+        }
+        val optimisticItem = HistoryItem(
+            repo = mergedRepo,
+            viewedAt = "",
+            viewedAtMillis = nowMs
+        )
+        val updated = (listOf(optimisticItem) + historyItems.filterNot {
+            it.repo.fullName.equals(repo.fullName, ignoreCase = true)
+        }).take(100)
+        historyItems = updated
+        localCache.saveHistory(updated)
+
+        scope.launch {
+            try {
+                val (serverViewedAt, serverMs) = api.recordHistory(deviceId, mergedRepo)
+                pendingHistoryUploads.remove(key)
+                val synced = historyItems.map { item ->
+                    if (item.repo.fullName.equals(repo.fullName, ignoreCase = true) && item.viewedAtMillis == nowMs) {
+                        item.copy(viewedAt = serverViewedAt, viewedAtMillis = serverMs)
+                    } else {
+                        item
+                    }
+                }
+                historyItems = synced
+                localCache.saveHistory(synced)
+            } catch (_: Exception) {
+                pendingHistoryUploads[key] = optimisticItem
+            }
+        }
+    }
+
+    fun openRepo(repo: RepoItem) {
+        recordRepoHistory(repo)
+        activeBrowserRepo = repo
+    }
+
+    fun deleteHistoryItem(item: HistoryItem) {
+        val prev = historyItems
+        val key = item.repo.fullName.lowercase()
+        val prevPending = pendingHistoryUploads.remove(key)
+        val updated = historyItems.filterNot { it.repo.fullName.equals(item.repo.fullName, ignoreCase = true) }
+        historyItems = updated
+        localCache.saveHistory(updated)
+
+        scope.launch {
+            try {
+                api.removeHistoryItem(deviceId, item.repo.fullName)
+            } catch (e: Exception) {
+                historyItems = prev
+                if (prevPending != null) pendingHistoryUploads[key] = prevPending
+                localCache.saveHistory(prev)
+                snackbar.showSnackbar(e.message ?: "删除浏览历史失败")
+            }
+        }
+    }
+
+    fun clearAllHistory() {
+        val prev = historyItems
+        val prevPending = pendingHistoryUploads.toMap()
+        pendingHistoryUploads.clear()
+        historyItems = emptyList()
+        localCache.saveHistory(emptyList())
+
+        scope.launch {
+            try {
+                api.clearHistory(deviceId)
+                snackbar.showSnackbar("已清空全部浏览历史")
+            } catch (e: Exception) {
+                historyItems = prev
+                pendingHistoryUploads.putAll(prevPending)
+                localCache.saveHistory(prev)
+                snackbar.showSnackbar(e.message ?: "清空浏览历史失败")
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         // Remove any legacy local favorites file so favorites live strictly in the cloud
         runCatching { java.io.File(context.filesDir, "favorites_v1.json").delete() }
         loadDaily("全部")
         loadCloudFavorites()
+        loadCloudHistory()
         otaManager.checkLatestRelease().onSuccess { check ->
             if (check.hasUpdate) {
                 startupUpdateRelease = check.release
@@ -414,6 +547,35 @@ fun StarRadarMainScreen() {
         }
     }
 
+    if (showClearHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryDialog = false },
+            title = { Text("清空浏览历史", fontWeight = FontWeight.Bold, maxLines = 1) },
+            text = {
+                Text(
+                    text = "确定清空全部浏览历史吗？将同步清除本地与云端记录，操作不可恢复。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    lineHeight = 20.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearHistoryDialog = false
+                        clearAllHistory()
+                    }
+                ) {
+                    Text("确认清空", maxLines = 1, softWrap = false)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistoryDialog = false }) {
+                    Text("取消", maxLines = 1, softWrap = false)
+                }
+            }
+        )
+    }
+
     val browsing = activeBrowserRepo
     if (browsing != null) {
         InAppBrowserScreen(
@@ -437,7 +599,7 @@ fun StarRadarMainScreen() {
                             text = when (currentTab) {
                                 0 -> "Star 飙升榜"
                                 1 -> "云端搜索"
-                                2 -> "我的收藏"
+                                2 -> if (collectionSubTab == 0) "我的收藏" else "浏览历史"
                                 else -> "设置"
                             },
                             style = MaterialTheme.typography.titleMedium,
@@ -466,7 +628,11 @@ fun StarRadarMainScreen() {
                             )
                         } else if (currentTab == 2) {
                             Text(
-                                text = "云端同步 · 已收藏 ${favorites.size} 个项目",
+                                text = if (collectionSubTab == 0) {
+                                    "云端同步 · 已收藏 ${favorites.size} 个项目"
+                                } else {
+                                    "本地秒开 + 云端同步 · 最近 ${historyItems.size} 条"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -517,6 +683,10 @@ fun StarRadarMainScreen() {
                             IconButton(onClick = { loadDaily(selectedLang, forceShowSpinner = true) }) {
                                 Icon(Icons.Default.Refresh, contentDescription = "刷新")
                             }
+                        } else if (currentTab == 2 && collectionSubTab == 1 && historyItems.isNotEmpty()) {
+                            IconButton(onClick = { showClearHistoryDialog = true }) {
+                                Icon(Icons.Default.DeleteSweep, contentDescription = "清空浏览历史")
+                            }
                         }
                     }
                 }
@@ -541,6 +711,7 @@ fun StarRadarMainScreen() {
                     onClick = {
                         currentTab = 2
                         loadCloudFavorites()
+                        loadCloudHistory()
                     },
                     icon = { Icon(Icons.Default.Bookmark, contentDescription = null) },
                     label = { Text("收藏", maxLines = 1, softWrap = false) }
@@ -570,7 +741,7 @@ fun StarRadarMainScreen() {
                 },
                 onRetry = { loadDaily(selectedLang, forceShowSpinner = true) },
                 onToggleFavorite = { repo -> toggleFavorite(repo) },
-                onOpenRepo = { repo -> activeBrowserRepo = repo }
+                onOpenRepo = { repo -> openRepo(repo) }
             )
             1 -> SearchView(
                 modifier = Modifier.padding(padding),
@@ -584,15 +755,24 @@ fun StarRadarMainScreen() {
                 useChinese = translateToZh,
                 favoriteNames = favoriteNames,
                 onToggleFavorite = { repo -> toggleFavorite(repo) },
-                onOpenRepo = { repo -> activeBrowserRepo = repo }
+                onOpenRepo = { repo -> openRepo(repo) }
             )
-            2 -> FavoritesView(
+            2 -> FavoritesAndHistoryView(
                 modifier = Modifier.padding(padding),
+                subTab = collectionSubTab,
+                onSelectSubTab = { idx ->
+                    collectionSubTab = idx
+                    if (idx == 0) loadCloudFavorites() else loadCloudHistory()
+                },
                 favorites = favorites,
-                loading = favoritesLoading,
+                favoritesLoading = favoritesLoading,
+                historyItems = historyItems,
+                historyLoading = historyLoading,
+                favoriteNames = favoriteNames,
                 useChinese = translateToZh,
                 onToggleFavorite = { repo -> toggleFavorite(repo) },
-                onOpenRepo = { repo -> activeBrowserRepo = repo }
+                onDeleteHistory = { item -> deleteHistoryItem(item) },
+                onOpenRepo = { repo -> openRepo(repo) }
             )
             else -> SettingsView(
                 modifier = Modifier.padding(padding),
@@ -837,7 +1017,102 @@ private fun SearchView(
 }
 
 @Composable
-private fun FavoritesView(
+private fun FavoritesAndHistoryView(
+    modifier: Modifier,
+    subTab: Int,
+    onSelectSubTab: (Int) -> Unit,
+    favorites: List<RepoItem>,
+    favoritesLoading: Boolean,
+    historyItems: List<HistoryItem>,
+    historyLoading: Boolean,
+    favoriteNames: Set<String>,
+    useChinese: Boolean,
+    onToggleFavorite: (RepoItem) -> Unit,
+    onDeleteHistory: (HistoryItem) -> Unit,
+    onOpenRepo: (RepoItem) -> Unit
+) {
+    Column(modifier = modifier.fillMaxSize()) {
+        // Segmented switcher between Favorites and Browsing History
+        Surface(
+            color = Color(0xFF0F172A),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, Color(0xFF1E293B)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val tabs = listOf(
+                    Triple(0, "我的收藏 (${favorites.size})", Icons.Default.Bookmark),
+                    Triple(1, "浏览历史 (${historyItems.size})", Icons.Default.History)
+                )
+                tabs.forEach { (idx, label, icon) ->
+                    val selected = subTab == idx
+                    Surface(
+                        onClick = { onSelectSubTab(idx) },
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (selected) Color(0xFF422006) else Color.Transparent,
+                        border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (subTab == 0) {
+            FavoritesListContent(
+                modifier = Modifier.weight(1f),
+                favorites = favorites,
+                loading = favoritesLoading,
+                useChinese = useChinese,
+                onToggleFavorite = onToggleFavorite,
+                onOpenRepo = onOpenRepo
+            )
+        } else {
+            HistoryListContent(
+                modifier = Modifier.weight(1f),
+                historyItems = historyItems,
+                loading = historyLoading,
+                favoriteNames = favoriteNames,
+                useChinese = useChinese,
+                onToggleFavorite = onToggleFavorite,
+                onDeleteHistory = onDeleteHistory,
+                onOpenRepo = onOpenRepo
+            )
+        }
+    }
+}
+
+@Composable
+private fun FavoritesListContent(
     modifier: Modifier,
     favorites: List<RepoItem>,
     loading: Boolean,
@@ -882,7 +1157,7 @@ private fun FavoritesView(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         items(favorites, key = { it.fullName }) { repo ->
@@ -893,6 +1168,230 @@ private fun FavoritesView(
                 onToggleBookmark = { onToggleFavorite(repo) },
                 onClick = { onOpenRepo(repo) }
             )
+        }
+    }
+}
+
+@Composable
+private fun HistoryListContent(
+    modifier: Modifier,
+    historyItems: List<HistoryItem>,
+    loading: Boolean,
+    favoriteNames: Set<String>,
+    useChinese: Boolean,
+    onToggleFavorite: (RepoItem) -> Unit,
+    onDeleteHistory: (HistoryItem) -> Unit,
+    onOpenRepo: (RepoItem) -> Unit
+) {
+    if (loading && historyItems.isEmpty()) {
+        Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+        return
+    }
+    if (historyItems.isEmpty()) {
+        Box(
+            modifier = modifier.fillMaxSize().padding(32.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(
+                    imageVector = Icons.Default.History,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(44.dp)
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "暂无浏览历史",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "打开任意 GitHub 项目后会自动记录在此并同步至云端",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        return
+    }
+
+    val grouped = remember(historyItems) { groupHistoryByDate(historyItems) }
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        grouped.forEach { (sectionTitle, sectionItems) ->
+            item(key = "header_$sectionTitle") {
+                Text(
+                    text = sectionTitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 2.dp)
+                )
+            }
+            items(sectionItems, key = { "hist_${it.repo.fullName.lowercase()}" }) { item ->
+                HistoryRepoCard(
+                    item = item,
+                    useChinese = useChinese,
+                    isBookmarked = item.repo.fullName.lowercase() in favoriteNames,
+                    onToggleBookmark = { onToggleFavorite(item.repo) },
+                    onDelete = { onDeleteHistory(item) },
+                    onClick = { onOpenRepo(item.repo) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryRepoCard(
+    item: HistoryItem,
+    useChinese: Boolean,
+    isBookmarked: Boolean,
+    onToggleBookmark: () -> Unit,
+    onDelete: () -> Unit,
+    onClick: () -> Unit
+) {
+    val repo = item.repo
+    val timeLabel = formatRelativeViewedTime(item.viewedAtMillis)
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, Color(0xFF1E293B)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = repo.fullName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (timeLabel.isNotBlank()) {
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        color = Color(0xFF0F172A),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, Color(0xFF1E293B))
+                    ) {
+                        Text(
+                            text = timeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+
+            val shownDesc = repo.displayDescription(useChinese)
+            if (shownDesc.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = shownDesc,
+                    style = MaterialTheme.typography.bodySmall,
+                    lineHeight = 19.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = Color(0xFF0F172A),
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text(
+                        text = repo.language,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+                Text(
+                    text = "★ ${formatCompactCount(repo.totalStars)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    text = "Fork ${formatCompactCount(repo.forks)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Spacer(Modifier.weight(1f))
+                Surface(
+                    onClick = onToggleBookmark,
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isBookmarked) Color(0xFF422006) else Color.Transparent
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            contentDescription = if (isBookmarked) "已收藏" else "收藏",
+                            tint = if (isBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = if (isBookmarked) "已藏" else "收藏",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                Surface(
+                    onClick = onDelete,
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color.Transparent
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = "删除记录",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -1389,10 +1888,62 @@ private fun SettingsView(
     }
 }
 
+private fun groupHistoryByDate(items: List<HistoryItem>): List<Pair<String, List<HistoryItem>>> {
+    val todayStart = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val yesterdayStart = todayStart - 24L * 60L * 60L * 1000L
+
+    val today = mutableListOf<HistoryItem>()
+    val yesterday = mutableListOf<HistoryItem>()
+    val earlier = mutableListOf<HistoryItem>()
+
+    items.forEach { item ->
+        when {
+            item.viewedAtMillis >= todayStart -> today.add(item)
+            item.viewedAtMillis >= yesterdayStart -> yesterday.add(item)
+            else -> earlier.add(item)
+        }
+    }
+
+    return buildList {
+        if (today.isNotEmpty()) add("今天" to today)
+        if (yesterday.isNotEmpty()) add("昨天" to yesterday)
+        if (earlier.isNotEmpty()) add("更早" to earlier)
+    }
+}
+
+private fun formatRelativeViewedTime(viewedAtMillis: Long): String {
+    if (viewedAtMillis <= 0L) return ""
+    val now = System.currentTimeMillis()
+    val diffSec = ((now - viewedAtMillis) / 1000L).coerceAtLeast(0L)
+    if (diffSec < 60L) return "刚刚"
+    val diffMin = diffSec / 60L
+    if (diffMin < 60L) return "${diffMin}分钟前"
+
+    val todayStart = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val yesterdayStart = todayStart - 24L * 60L * 60L * 1000L
+
+    val date = Date(viewedAtMillis)
+    return when {
+        viewedAtMillis >= todayStart -> SimpleDateFormat("HH:mm", Locale.US).format(date)
+        viewedAtMillis >= yesterdayStart -> "昨天 " + SimpleDateFormat("HH:mm", Locale.US).format(date)
+        else -> SimpleDateFormat("MM-dd HH:mm", Locale.US).format(date)
+    }
+}
+
 private fun formatCompactCount(n: Int): String = when {
     n >= 100_000 -> "${n / 1000}k"
-    n >= 10_000 -> String.format("%.1fk", n / 1000.0)
-    n >= 1_000 -> String.format("%.1fk", n / 1000.0)
+    n >= 10_000 -> String.format(Locale.US, "%.1fk", n / 1000.0)
+    n >= 1_000 -> String.format(Locale.US, "%.1fk", n / 1000.0)
     else -> n.toString()
 }
 

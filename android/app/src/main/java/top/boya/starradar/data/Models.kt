@@ -69,3 +69,9 @@ data class RepoReleaseInfo(
     val prerelease: Boolean,
     val assets: List<ReleaseAsset>
 )
+
+data class HistoryItem(
+    val repo: RepoItem,
+    val viewedAt: String = "",
+    val viewedAtMillis: Long = 0L
+)

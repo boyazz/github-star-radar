@@ -88,6 +88,18 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_user_favorites_device
                 ON user_favorites (device_id, created_at DESC);
 
+            CREATE TABLE IF NOT EXISTS user_history (
+                device_id TEXT NOT NULL,
+                full_name TEXT NOT NULL,
+                repo_json TEXT NOT NULL,
+                viewed_at TEXT NOT NULL,
+                viewed_at_ms INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (device_id, full_name)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_user_history_device
+                ON user_history (device_id, viewed_at_ms DESC);
+
             CREATE TABLE IF NOT EXISTS fetch_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 snapshot_date TEXT NOT NULL,
@@ -394,6 +406,102 @@ def remove_user_favorite(device_id: str, full_name: str) -> None:
             "DELETE FROM user_favorites WHERE device_id = ? AND LOWER(full_name) = LOWER(?)",
             (device_id, full_name),
         )
+
+
+def get_user_history(device_id: str, limit: int = 100) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT full_name, repo_json, viewed_at, viewed_at_ms
+            FROM user_history
+            WHERE device_id = ?
+            ORDER BY viewed_at_ms DESC, viewed_at DESC
+            LIMIT ?
+            """,
+            (device_id, limit),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def upsert_user_history(
+    device_id: str,
+    full_name: str,
+    repo_json: str,
+    max_items: int = 100,
+) -> tuple[str, int]:
+    now_dt = datetime.now(TZ)
+    now_iso = now_dt.isoformat(timespec="seconds")
+    now_ms = int(now_dt.timestamp() * 1000)
+    with get_conn() as conn:
+        existing = conn.execute(
+            """
+            SELECT full_name, repo_json
+            FROM user_history
+            WHERE device_id = ? AND LOWER(full_name) = LOWER(?)
+            LIMIT 1
+            """,
+            (device_id, full_name),
+        ).fetchone()
+
+        merged_json = repo_json
+        if existing:
+            try:
+                old_obj = json.loads(existing["repo_json"] or "{}")
+                new_obj = json.loads(repo_json or "{}")
+                if not (new_obj.get("description_zh") or "").strip() and (old_obj.get("description_zh") or "").strip():
+                    new_obj["description_zh"] = old_obj["description_zh"]
+                merged_json = json.dumps(new_obj, ensure_ascii=False)
+            except Exception:
+                pass
+            if existing["full_name"] != full_name:
+                conn.execute(
+                    "DELETE FROM user_history WHERE device_id = ? AND full_name = ?",
+                    (device_id, existing["full_name"]),
+                )
+
+        conn.execute(
+            """
+            INSERT INTO user_history (device_id, full_name, repo_json, viewed_at, viewed_at_ms)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(device_id, full_name) DO UPDATE SET
+                repo_json = excluded.repo_json,
+                viewed_at = excluded.viewed_at,
+                viewed_at_ms = excluded.viewed_at_ms
+            """,
+            (device_id, full_name, merged_json, now_iso, now_ms),
+        )
+        conn.execute(
+            """
+            DELETE FROM user_history
+            WHERE device_id = ?
+              AND full_name NOT IN (
+                  SELECT full_name
+                  FROM user_history
+                  WHERE device_id = ?
+                  ORDER BY viewed_at_ms DESC, viewed_at DESC
+                  LIMIT ?
+              )
+            """,
+            (device_id, device_id, max_items),
+        )
+    return now_iso, now_ms
+
+
+def remove_user_history_item(device_id: str, full_name: str) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "DELETE FROM user_history WHERE device_id = ? AND LOWER(full_name) = LOWER(?)",
+            (device_id, full_name),
+        )
+
+
+def clear_user_history(device_id: str) -> int:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM user_history WHERE device_id = ?",
+            (device_id,),
+        )
+    return cur.rowcount or 0
 
 
 def get_all_favorited_repos() -> list[dict[str, Any]]:

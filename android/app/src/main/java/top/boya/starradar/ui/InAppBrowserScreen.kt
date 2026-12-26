@@ -613,7 +613,7 @@ fun InAppBrowserScreen(
                 ) {
                     CircularProgressIndicator()
                     Text(
-                        text = "正在加载云端中文译文...",
+                        text = "正在加载云端项目文档...",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 12.dp)

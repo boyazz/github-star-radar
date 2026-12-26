@@ -10,6 +10,8 @@ class LocalCache(private val context: Context) {
 
     private fun dailyFile(): File = File(context.filesDir, "daily_cache_v2.json")
 
+    private fun historyFile(): File = File(context.filesDir, "history_v1.json")
+
     private fun readmeFile(fullName: String): File {
         val dir = File(context.cacheDir, "readmes").apply { mkdirs() }
         val hash = MessageDigest.getInstance("SHA-256")
@@ -73,6 +75,42 @@ class LocalCache(private val context: Context) {
                 put("payload", JSONObject(rawJsonBody))
             }
             readmeFile(fullName).writeText(wrapper.toString(), Charsets.UTF_8)
+        }
+    }
+
+    fun loadHistory(): List<HistoryItem> = runCatching {
+        val f = historyFile()
+        if (!f.exists()) return@runCatching emptyList()
+        val arr = JSONArray(f.readText(Charsets.UTF_8))
+        val out = mutableListOf<HistoryItem>()
+        for (i in 0 until arr.length()) {
+            val itemObj = arr.optJSONObject(i) ?: continue
+            val repoObj = itemObj.optJSONObject("repo") ?: continue
+            val repo = RadarApiClient.parseRepoJson(repoObj, i + 1)
+            if (repo.fullName.isBlank()) continue
+            out.add(
+                HistoryItem(
+                    repo = repo,
+                    viewedAt = itemObj.optString("viewed_at", ""),
+                    viewedAtMillis = itemObj.optLong("viewed_at_ms", 0L)
+                )
+            )
+        }
+        out
+    }.getOrDefault(emptyList())
+
+    fun saveHistory(items: List<HistoryItem>) {
+        runCatching {
+            val arr = JSONArray()
+            items.take(100).forEach { item ->
+                val obj = JSONObject().apply {
+                    put("viewed_at", item.viewedAt)
+                    put("viewed_at_ms", item.viewedAtMillis)
+                    put("repo", RadarApiClient.repoToJson(item.repo))
+                }
+                arr.put(obj)
+            }
+            historyFile().writeText(arr.toString(), Charsets.UTF_8)
         }
     }
 }

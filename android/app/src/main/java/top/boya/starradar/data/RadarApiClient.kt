@@ -206,18 +206,7 @@ class RadarApiClient {
     }
 
     suspend fun addFavorite(deviceId: String, repo: RepoItem) = withContext(Dispatchers.IO) {
-        val payload = JSONObject().apply {
-            put("full_name", repo.fullName)
-            put("url", repo.url)
-            put("description", repo.description)
-            put("description_zh", repo.descriptionZh)
-            put("language", repo.language)
-            put("total_stars", repo.totalStars)
-            put("forks", repo.forks)
-            put("stars_today", repo.starsToday)
-            put("fetched_at", repo.fetchedAt)
-            put("has_readme", repo.hasReadme)
-        }
+        val payload = repoToJson(repo)
         val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
         val req = Request.Builder()
             .url("${baseUrl()}${EndpointVault.pathFavorites}")
@@ -248,6 +237,96 @@ class RadarApiClient {
             }
         } catch (_: IOException) {
             throw IOException("取消收藏失败，请检查网络")
+        }
+    }
+
+    suspend fun fetchHistory(deviceId: String, limit: Int = 100): List<HistoryItem> = withContext(Dispatchers.IO) {
+        val target = "${baseUrl()}${EndpointVault.pathHistory}".toHttpUrlOrNull()?.newBuilder()
+            ?: throw IOException("请求初始化失败")
+        target.addQueryParameter("limit", limit.toString())
+        val req = Request.Builder()
+            .url(target.build())
+            .header("X-Device-Id", deviceId)
+            .get()
+            .build()
+        try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("读取云端历史失败 (${resp.code})")
+                val json = JSONObject(resp.body?.string().orEmpty())
+                val arr = json.optJSONArray("items") ?: return@withContext emptyList()
+                val out = mutableListOf<HistoryItem>()
+                for (i in 0 until arr.length()) {
+                    val itemObj = arr.optJSONObject(i) ?: continue
+                    val repoObj = itemObj.optJSONObject("repo") ?: continue
+                    val repo = parseRepoJson(repoObj, i + 1)
+                    if (repo.fullName.isBlank()) continue
+                    out.add(
+                        HistoryItem(
+                            repo = repo,
+                            viewedAt = itemObj.optString("viewed_at", ""),
+                            viewedAtMillis = itemObj.optLong("viewed_at_ms", 0L)
+                        )
+                    )
+                }
+                out
+            }
+        } catch (_: IOException) {
+            throw IOException("读取云端浏览历史失败")
+        }
+    }
+
+    suspend fun recordHistory(deviceId: String, repo: RepoItem): Pair<String, Long> = withContext(Dispatchers.IO) {
+        val payload = repoToJson(repo)
+        val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        val req = Request.Builder()
+            .url("${baseUrl()}${EndpointVault.pathHistory}")
+            .header("X-Device-Id", deviceId)
+            .post(body)
+            .build()
+        try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("同步历史失败 (${resp.code})")
+                val json = JSONObject(resp.body?.string().orEmpty())
+                Pair(
+                    json.optString("viewed_at", ""),
+                    json.optLong("viewed_at_ms", System.currentTimeMillis())
+                )
+            }
+        } catch (_: IOException) {
+            throw IOException("同步浏览历史失败")
+        }
+    }
+
+    suspend fun removeHistoryItem(deviceId: String, fullName: String) = withContext(Dispatchers.IO) {
+        val target = "${baseUrl()}${EndpointVault.pathHistory}".toHttpUrlOrNull()?.newBuilder()
+            ?: throw IOException("请求初始化失败")
+        target.addQueryParameter("repo", fullName)
+        val req = Request.Builder()
+            .url(target.build())
+            .header("X-Device-Id", deviceId)
+            .delete()
+            .build()
+        try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("删除历史失败 (${resp.code})")
+            }
+        } catch (_: IOException) {
+            throw IOException("删除浏览历史失败，请检查网络")
+        }
+    }
+
+    suspend fun clearHistory(deviceId: String) = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("${baseUrl()}${EndpointVault.pathHistory}")
+            .header("X-Device-Id", deviceId)
+            .delete()
+            .build()
+        try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("清空历史失败 (${resp.code})")
+            }
+        } catch (_: IOException) {
+            throw IOException("清空浏览历史失败，请检查网络")
         }
     }
 
@@ -321,23 +400,45 @@ class RadarApiClient {
     }
 
     companion object {
+        fun repoToJson(repo: RepoItem): JSONObject = JSONObject().apply {
+            put("full_name", repo.fullName)
+            put("url", repo.url)
+            put("description", repo.description)
+            put("description_zh", repo.descriptionZh)
+            put("language", repo.language)
+            put("total_stars", repo.totalStars)
+            put("forks", repo.forks)
+            put("stars_today", repo.starsToday)
+            put("fetched_at", repo.fetchedAt)
+            put("has_readme", repo.hasReadme)
+        }
+
+        fun parseRepoJson(obj: JSONObject, defaultRank: Int = 1): RepoItem {
+            val rawHasReadme = obj.opt("has_readme")
+            val hasReadme = when (rawHasReadme) {
+                is Boolean -> rawHasReadme
+                is Number -> rawHasReadme.toInt() == 1
+                else -> false
+            }
+            return RepoItem(
+                rank = obj.optInt("rank", defaultRank),
+                fullName = obj.optString("full_name", ""),
+                url = obj.optString("url", ""),
+                description = obj.optString("description", ""),
+                descriptionZh = obj.optString("description_zh", ""),
+                language = obj.optString("language", "Unknown"),
+                totalStars = obj.optInt("total_stars", 0),
+                forks = obj.optInt("forks", 0),
+                starsToday = obj.optInt("stars_today", 0),
+                fetchedAt = obj.optString("fetched_at", ""),
+                hasReadme = hasReadme
+            )
+        }
+
         fun parseReposJson(arr: JSONArray?): List<RepoItem> {
             if (arr == null) return emptyList()
             return List(arr.length()) { i ->
-                val obj = arr.getJSONObject(i)
-                RepoItem(
-                    rank = obj.optInt("rank", i + 1),
-                    fullName = obj.optString("full_name", ""),
-                    url = obj.optString("url", ""),
-                    description = obj.optString("description", ""),
-                    descriptionZh = obj.optString("description_zh", ""),
-                    language = obj.optString("language", "Unknown"),
-                    totalStars = obj.optInt("total_stars", 0),
-                    forks = obj.optInt("forks", 0),
-                    starsToday = obj.optInt("stars_today", 0),
-                    fetchedAt = obj.optString("fetched_at", ""),
-                    hasReadme = obj.optInt("has_readme", 0) == 1
-                )
+                parseRepoJson(arr.getJSONObject(i), i + 1)
             }
         }
     }
